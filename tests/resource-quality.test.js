@@ -294,6 +294,32 @@ test('a full image list supplies gallery order and cover while shorter lists enr
   expect(mapped.video.images[1].livePhotoUrl).toContain('video_id=live-b')
 })
 
+test('a still-only list followed by a shorter live track cannot confirm completeness on exhaustion', async () => {
+  const still = (uri) => ({
+    uri,
+    watermark_free_download_url_list: ['https://p.douyinpic.com/' + uri + '.jpg'],
+  })
+  const missingLive = mapItemToVideoInfo(
+    { images: [still('a'), { ...still('b'), video: {} }] },
+    url,
+    id,
+  )
+  const stillsOnly = mapItemToVideoInfo({ images: [still('a'), still('b')] }, url, id)
+  const shortLive = mapItemToVideoInfo(
+    { images: [{ ...still('b'), video: { play_addr: { uri: 'live-b' } } }] },
+    url,
+    id,
+  )
+  const result = await runParseStrategies([
+    { name: 'missing-live', run: async () => missingLive },
+    { name: 'stills-only', run: async () => stillsOnly },
+    { name: 'short-live', run: async () => shortLive },
+  ])
+  expect(result).toMatchObject({ imagesComplete: false, parseStatus: 'unverified' })
+  expect(result.images).toHaveLength(2)
+  expect(result.images[1].livePhotoUrl).toContain('video_id=live-b')
+})
+
 test('a resource-less duplicate with a known URI is restored by that same image', () => {
   const mapped = mapItemToVideoInfo(
     {

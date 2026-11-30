@@ -151,8 +151,9 @@ function buildFilename(video: VideoInfo, extension: string, suffix?: string): st
   ].filter(Boolean)
   const head = truncateFilename(headParts.join('_'), 150 - tail.length - 1)
   // Reserve the ID, item suffix and longest MIME-corrected extension (e.g. .webp).
-  const headBudget = 255 - 5 - filenameEncoder.encode('_' + tail).byteLength
-  const { read } = filenameEncoder.encodeInto(head, new Uint8Array(headBudget))
+  const headBudget = Math.max(0, 255 - 5 - filenameEncoder.encode('_' + tail).byteLength)
+  const { read } =
+    head && headBudget ? filenameEncoder.encodeInto(head, new Uint8Array(headBudget)) : { read: 0 }
   const prefix = head.slice(0, read).replace(/[_.\s]+$/g, '')
   const basename = prefix ? prefix + '_' + tail : tail
 
