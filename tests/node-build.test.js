@@ -22,13 +22,28 @@ afterAll(async () => {
   if (dir) await rm(dir, { recursive: true, force: true })
 })
 
-async function freePort() {
+async function probePort(candidate) {
   const socket = createServer()
-  socket.listen(0, '127.0.0.1')
-  await once(socket, 'listening')
-  const port = socket.address().port
-  await new Promise((resolve) => socket.close(resolve))
-  return port
+  try {
+    socket.listen(candidate, '127.0.0.1')
+    await once(socket, 'listening')
+    return socket.address().port
+  } finally {
+    if (socket.listening) await new Promise((resolve) => socket.close(resolve))
+  }
+}
+async function freePort() {
+  // Stay outside OS ephemeral ranges (Linux 32768-60999, macOS/Windows 49152-65535)
+  // so parallel listen(0) fixtures in other test workers cannot claim the port first.
+  for (let i = 0; i < 20; i++) {
+    const candidate = 20_000 + Math.floor(Math.random() * 12_000)
+    try {
+      return await probePort(candidate)
+    } catch {
+      // Try another port if this one is already bound.
+    }
+  }
+  return probePort(0)
 }
 async function launch(extraEnv = {}) {
   const port = await freePort()
@@ -65,15 +80,14 @@ async function launch(extraEnv = {}) {
   return { child, exit, url, logs: () => text }
 }
 async function health(app) {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 200; i++) {
     if (app.child.exitCode !== null) throw Error('CLI exited: ' + app.logs())
-    try {
-      return await (await fetch(app.url + '/api/health')).json()
-    } catch {
-      await new Promise((resolve) => setTimeout(resolve, 25))
+    if (app.logs().includes('"event":"server_listening"')) {
+      return (await fetch(app.url + '/api/health')).json()
     }
+    await new Promise((resolve) => setTimeout(resolve, 25))
   }
-  throw Error('CLI did not listen')
+  throw Error('CLI did not listen: ' + app.logs())
 }
 async function stop(app) {
   if (process.platform === 'win32') app.child.send('SIGTERM')

@@ -159,6 +159,7 @@ export function runParseStrategies(
         // 新增资源或明确缺项时撤销确认；较短列表不能确认整个合并结果。
         if (!result.imagesComplete || images.length > previous.length) imagesComplete = false
         if (result.imagesComplete && video.images.length >= images.length) imagesComplete = true
+        imagesComplete = imagesComplete && hasAllImageResources(images)
       }
       bestImage = preserveCandidates(bestImage, false) ?? bestImage
       preview(bestImage)

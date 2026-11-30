@@ -97,6 +97,31 @@ test('a CORS wire length with hidden encoding cannot reject smaller decoded cont
   expect(new Uint8Array(await blob.arrayBuffer())).toEqual(bytes)
 })
 
+test('an oversized CORS batch response still fails upfront before reading the body', async () => {
+  const cancel = vi.fn()
+  const body = new ReadableStream({ cancel })
+  const getReader = vi.spyOn(body, 'getReader')
+  const response = new Response(body, {
+    headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(8 * 1024 * 1024) },
+  })
+  vi.spyOn(response, 'type', 'get').mockReturnValue('cors')
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+  const beforeRead = vi.fn()
+  const onProgress = vi.fn()
+  await expect(
+    fetchMediaBlob(
+      url,
+      { signal: new AbortController().signal, onProgress, beforeRead },
+      'video',
+      6 * 1024 * 1024,
+    ),
+  ).rejects.toHaveProperty('code', 'TOO_LARGE')
+  expect(beforeRead).not.toHaveBeenCalled()
+  expect(getReader).not.toHaveBeenCalled()
+  expect(onProgress).not.toHaveBeenCalled()
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
 test('a successful audio stream preserves bytes, progress and the ordinary CORS GET', async () => {
   vi.useFakeTimers()
   let source

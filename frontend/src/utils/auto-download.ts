@@ -141,13 +141,16 @@ async function fetchSingleMediaBlob(
       ((!encoding || encoding === 'identity') && Number.isSafeInteger(length) && length > 0
         ? length
         : undefined)
-    // ZIP uses a decoded-byte budget. CORS can hide the encoding of its wire length.
-    const useDeclaredLimit =
+    // ZIP uses a decoded-byte budget. CORS can hide the encoding of its wire length;
+    // allow small framing overhead so tiny compressed files pass while oversized media fail upfront.
+    const declaredLimit =
       !beforeRead ||
       rangeLength !== undefined ||
       encoding === 'identity' ||
       response.type !== 'cors'
-    if (total && total > maxBytes && useDeclaredLimit)
+        ? maxBytes
+        : maxBytes + Math.ceil(maxBytes * 0.01) + 1024
+    if (total && total > declaredLimit)
       throw new MediaDownloadError('TOO_LARGE', '文件超过当前打包上限，请逐项下载')
     let reservation = beforeRead?.(total)
     reader = response.body.getReader()
