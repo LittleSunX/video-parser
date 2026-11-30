@@ -114,7 +114,10 @@ export function evaluateRules(observation, config) {
       summary.download.complete + summary.download.failed,
       config.failureRate,
     )
-    const responses = Object.entries(summary.responseStatuses.download)
+    // Preflights remain in the route's HTTP status counts but do not attempt a download.
+    const responses = Object.entries(summary.responseStatuses.download).filter(
+      ([status]) => status !== '204',
+    )
     rules.proxy_request_errors = rate(
       responses.reduce((n, [status, count]) => n + (Number(status) >= 500 ? count : 0), 0),
       responses.reduce((n, [, count]) => n + count, 0),

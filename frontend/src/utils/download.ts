@@ -8,6 +8,7 @@ export interface NativeDownloadError {
 }
 
 const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
+const filenameEncoder = new TextEncoder()
 
 export function buildVideoFilename(video: VideoInfo): string {
   return buildFilename(video, 'mp4')
@@ -148,11 +149,12 @@ function buildFilename(video: VideoInfo, extension: string, suffix?: string): st
     sanitizeFilenamePart(video.author ?? ''),
     sanitizeFilenamePart(video.title),
   ].filter(Boolean)
-  const headLimit = Math.max(0, 150 - (tail ? tail.length + 1 : 0))
-  const head =
-    headLimit > 0 ? truncateFilename(headParts.join('_'), headLimit).replace(/[_.\s]+$/g, '') : ''
-  const joined = [head, tail].filter(Boolean).join('_')
-  const basename = truncateFilename(joined, 150).replace(/[. ]+$/g, '') || safeId
+  const head = truncateFilename(headParts.join('_'), 150 - tail.length - 1)
+  // Reserve the ID, item suffix and longest MIME-corrected extension (e.g. .webp).
+  const headBudget = 255 - 5 - filenameEncoder.encode('_' + tail).byteLength
+  const { read } = filenameEncoder.encodeInto(head, new Uint8Array(headBudget))
+  const prefix = head.slice(0, read).replace(/[_.\s]+$/g, '')
+  const basename = prefix ? prefix + '_' + tail : tail
 
   return basename + '.' + extension
 }

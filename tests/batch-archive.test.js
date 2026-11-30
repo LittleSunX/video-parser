@@ -415,7 +415,7 @@ const imageJobs = [1, 2, 3, 4].map((index) => ({
   url: 'https://cdn/image-' + index,
   filename: index + '.jpg',
 }))
-function controlledMedia(length = 4, type = 'image/jpeg') {
+function controlledMedia(length = 4, type = 'image/jpeg', encoding) {
   const pending = new Map()
   const requests = []
   let active = 0
@@ -451,7 +451,11 @@ function controlledMedia(length = 4, type = 'image/jpeg') {
         cancel: done,
       }),
       {
-        headers: { 'Content-Type': type, ...(length ? { 'Content-Length': String(length) } : {}) },
+        headers: {
+          'Content-Type': type,
+          ...(length ? { 'Content-Length': String(length) } : {}),
+          ...(encoding ? { 'Content-Encoding': encoding } : {}),
+        },
       },
     )
   }
@@ -570,13 +574,45 @@ test('prefetch failure retains committed images and retry only fetches unfinishe
   ])
 })
 
-test('underreported length cannot exceed an image reservation or leave its peer running', async () => {
+test('a visible content encoding keeps decoded images within the real ZIP budget', async () => {
+  const list = imageJobs.slice(0, 2)
+  const media = controlledMedia(4, 'image/jpeg', 'gzip')
+  const running = imageRun(list, createBatchSession(list, 20))
+  await vi.waitFor(() => expect(media.requests).toEqual([list[0].url]))
+  media.pending.get(list[0].url).finish(9)
+  await vi.waitFor(() => expect(media.requests).toEqual(list.map((item) => item.url)))
+  media.pending.get(list[1].url).finish(9)
+  await running
+  expect(media.peak()).toBe(1)
+  const files = await entries(vi.mocked(saveBlob).mock.calls[0][0])
+  expect([...files['1.jpg']]).toEqual(Array(9).fill(1))
+  expect([...files['2.jpg']]).toEqual(Array(9).fill(2))
+})
+
+test('decoded bytes exceeding an unmarked wire length reclaim the peer reservation', async () => {
+  const list = imageJobs.slice(0, 2)
+  const media = controlledMedia()
+  const running = imageRun(list, createBatchSession(list, 20))
+  await vi.waitFor(() => expect(media.requests).toHaveLength(2))
+  const peer = media.pending.get(list[1].url)
+  media.pending.get(list[0].url).finish(12)
+  await vi.waitFor(() => expect(media.requests).toEqual([list[0].url, list[1].url, list[1].url]))
+  expect(peer.signal.aborted).toBe(true)
+  media.pending.get(list[1].url).finish(8)
+  await running
+  const files = await entries(vi.mocked(saveBlob).mock.calls[0][0])
+  expect([...files['1.jpg']]).toEqual(Array(12).fill(1))
+  expect([...files['2.jpg']]).toEqual(Array(8).fill(2))
+  expect(media.peak()).toBe(2)
+})
+
+test('decoded bytes exceeding the actual part limit cannot be saved or leave a peer running', async () => {
   const media = controlledMedia()
   const session = createBatchSession(imageJobs, 20)
   const running = imageRun(imageJobs, session)
   const rejected = expect(running).rejects.toHaveProperty('code', 'TOO_LARGE')
   await vi.waitFor(() => expect(media.requests).toHaveLength(2))
-  media.pending.get(imageJobs[0].url).finish(6)
+  media.pending.get(imageJobs[0].url).finish(21)
   await rejected
   expect(media.pending.get(imageJobs[1].url).signal.aborted).toBe(true)
   expect(session.files.size).toBe(0)

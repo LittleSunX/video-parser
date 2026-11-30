@@ -1,4 +1,4 @@
-import { ref, shallowRef, computed, onScopeDispose } from 'vue'
+import { ref, shallowRef, computed, onScopeDispose, watch } from 'vue'
 import { parseVideo } from '../api/video'
 import {
   createParseDiagnostics,
@@ -20,6 +20,17 @@ export function useVideoPage() {
   let copyRequestNumber = 0
   const pasting = ref(false)
   let pasteRequestNumber = 0
+  function cancelPaste() {
+    pasteRequestNumber++
+    pasting.value = false
+  }
+  watch(
+    input,
+    () => {
+      if (pasting.value) cancelPaste()
+    },
+    { flush: 'sync' },
+  )
   const video = ref<VideoInfo | null>(null)
   const previewing = ref(false)
   const { notice, showNotice, clearNotice } = useNotice()
@@ -74,8 +85,7 @@ export function useVideoPage() {
   async function handleParse() {
     if (!canSubmit.value) return
 
-    pasteRequestNumber++
-    pasting.value = false
+    cancelPaste()
     resetProblemInfo()
     const started = performance.now()
     stopBatchDownload()
@@ -153,8 +163,7 @@ export function useVideoPage() {
   }
 
   function handleClear() {
-    pasteRequestNumber++
-    pasting.value = false
+    cancelPaste()
     resetProblemInfo()
     parseController?.abort()
     parseController = undefined
@@ -195,21 +204,20 @@ export function useVideoPage() {
     }
   }
 
-  async function handlePaste(): Promise<boolean> {
-    if (loading.value || pasting.value) return false
+  async function handlePaste(): Promise<boolean | undefined> {
+    if (input.value || loading.value || pasting.value) return
     const requestNumber = ++pasteRequestNumber
     pasting.value = true
     let text: string
     try {
       text = (await readClipboardText()).trim()
     } catch {
-      if (requestNumber === pasteRequestNumber) {
-        pasting.value = false
-        showNotice('无法读取剪贴板，请长按输入框手动粘贴', 5000)
-      }
+      if (requestNumber !== pasteRequestNumber) return
+      pasting.value = false
+      showNotice('无法读取剪贴板，请长按输入框手动粘贴', 5000)
       return false
     }
-    if (requestNumber !== pasteRequestNumber || loading.value) return false
+    if (requestNumber !== pasteRequestNumber) return
     pasting.value = false
     if (!text) {
       showNotice('剪贴板为空，请先复制分享链接')
@@ -225,8 +233,7 @@ export function useVideoPage() {
   }
 
   onScopeDispose(() => {
-    pasteRequestNumber++
-    pasting.value = false
+    cancelPaste()
     resetProblemInfo()
     parseController?.abort()
     parseController = undefined

@@ -1,7 +1,7 @@
 import type { AttemptScheduler, ScheduledAttempt } from './attempt-scheduler'
 import type { ParsedMediaResult } from './types'
 import type { VideoInfo } from '../../types/video'
-import { mergeImageAssets } from './images'
+import { hasAllImageResources, mergeImageAssets } from './images'
 
 /** Preserve metadata priority and enrich image identities without replacing known live tracks. */
 export function mergeKnownResults(
@@ -31,7 +31,7 @@ export function mergeKnownResults(
   // Explicit missing resources/new identities revoke confirmation, as in the selector.
   return {
     video,
-    imagesComplete,
+    imagesComplete: imagesComplete && hasAllImageResources(images),
   }
 }
 

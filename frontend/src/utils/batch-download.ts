@@ -150,7 +150,6 @@ export async function downloadMediaArchive(
   ): Promise<Blob> {
     const job = jobs[index]
     const kind = job.filename.endsWith('.mp4') ? 'video' : 'image'
-    let reservedLimit = limit
     update(index, 'receiving', '正在连接')
     const options = {
       signal: taskSignal,
@@ -167,7 +166,6 @@ export async function downloadMediaArchive(
           !jobs[index + 1].filename.endsWith('.mp4') &&
           !prefetched
         ) {
-          reservedLimit = total
           const controller = new AbortController()
           const cancel = () => controller.abort(signal.reason)
           signal.addEventListener('abort', cancel, { once: true })
@@ -178,8 +176,8 @@ export async function downloadMediaArchive(
             )
             .finally(() => signal.removeEventListener('abort', cancel))
           prefetched = { index: index + 1, controller, result }
+          return { bytes: total, releasePeer: discardPrefetch }
         }
-        return reservedLimit
       },
       onProgress(bytes: number) {
         if (taskSignal.aborted) return
@@ -197,7 +195,6 @@ export async function downloadMediaArchive(
       taskSignal.throwIfAborted()
       if (canPrefetch) await discardPrefetch()
       if (error instanceof MediaDownloadError && error.code === 'TOO_LARGE') throw error
-      reservedLimit = limit
       pendingBytes.delete(index)
       return fetchMediaBlob(
         buildDownloadUrl(job.url, job.filename),

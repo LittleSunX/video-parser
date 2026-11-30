@@ -81,6 +81,22 @@ test.each([true, false])(
   },
 )
 
+test('a CORS wire length with hidden encoding cannot reject smaller decoded content', async () => {
+  const bytes = new Uint8Array([1, 2, 3, 4])
+  const response = new Response(bytes, {
+    headers: { 'Content-Type': 'image/jpeg', 'Content-Length': '24' },
+  })
+  vi.spyOn(response, 'type', 'get').mockReturnValue('cors')
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+  const blob = await fetchMediaBlob(
+    url,
+    { signal: new AbortController().signal, onProgress: vi.fn(), beforeRead: vi.fn() },
+    'image',
+    bytes.length,
+  )
+  expect(new Uint8Array(await blob.arrayBuffer())).toEqual(bytes)
+})
+
 test('a successful audio stream preserves bytes, progress and the ordinary CORS GET', async () => {
   vi.useFakeTimers()
   let source

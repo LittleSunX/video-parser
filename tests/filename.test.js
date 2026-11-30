@@ -9,6 +9,7 @@ import {
   openDirectDownload,
 } from '../frontend/src/utils/download'
 import worker from '../worker/src/index'
+import { imageFilename } from '../shared/media'
 
 const video = {
   platform: 'douyin',
@@ -97,6 +98,23 @@ test('sanitizes videoId path characters and preserves item suffixes at maximum m
     expect(name).not.toMatch(/[\\/:"*?<>|]/)
     expect(name.startsWith('..')).toBe(false)
     expect(name.replace(/\.[^.]+$/, '').length).toBeLessThanOrEqual(150)
+  }
+})
+
+test('long Unicode names fit filesystem byte limits including ZIP entry formats and item numbers', () => {
+  const item = { ...video, author: '作'.repeat(32), title: '图😀'.repeat(16) }
+  for (const build of builders) {
+    const filename = build(item)
+    expect(Buffer.byteLength(filename)).toBeLessThanOrEqual(255)
+    expect(filename).toContain(video.videoId)
+    expect(filename.isWellFormed()).toBe(true)
+  }
+  for (const index of [0, 99]) {
+    const filename = imageFilename(buildImageFilename(item, index), 'image/webp')
+    expect(Buffer.byteLength(filename)).toBeLessThanOrEqual(255)
+    expect(filename.endsWith(`_${video.videoId}_${String(index + 1).padStart(2, '0')}.webp`)).toBe(
+      true,
+    )
   }
 })
 

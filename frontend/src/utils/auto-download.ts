@@ -18,8 +18,8 @@ interface DownloadOptions {
   totalTimeoutMs?: number
   responseTimeoutMs?: number
   readTimeoutMs?: number
-  /** 仅批量任务使用：响应头到达后预约读取预算，不另发探测请求。 */
-  beforeRead?: (total?: number) => number
+  /** 并行读取时先按预计大小分配空间；估计不足时可收回另一项的空间。 */
+  beforeRead?: (total?: number) => { bytes: number; releasePeer: () => Promise<void> } | undefined
   onProgress: (received: number, total?: number) => void
 }
 
@@ -134,11 +134,22 @@ async function fetchSingleMediaBlob(
     ) {
       throw new MediaDownloadError('INVALID_MEDIA', '链接没有返回预期的媒体文件，请重新解析')
     }
+    const encoding = response.headers.get('Content-Encoding')?.trim().toLowerCase()
     const length = Number(response.headers.get('Content-Length'))
-    const total = rangeLength ?? (Number.isFinite(length) && length > 0 ? length : undefined)
-    if (beforeRead) maxBytes = Math.min(maxBytes, beforeRead(total))
-    if (total && total > maxBytes)
+    let total =
+      rangeLength ??
+      ((!encoding || encoding === 'identity') && Number.isSafeInteger(length) && length > 0
+        ? length
+        : undefined)
+    // ZIP uses a decoded-byte budget. CORS can hide the encoding of its wire length.
+    const useDeclaredLimit =
+      !beforeRead ||
+      rangeLength !== undefined ||
+      encoding === 'identity' ||
+      response.type !== 'cors'
+    if (total && total > maxBytes && useDeclaredLimit)
       throw new MediaDownloadError('TOO_LARGE', '文件超过当前打包上限，请逐项下载')
+    let reservation = beforeRead?.(total)
     reader = response.body.getReader()
     const chunks: BlobPart[] = []
     let received = 0
@@ -151,6 +162,13 @@ async function fetchSingleMediaBlob(
       if (received > maxBytes)
         throw new MediaDownloadError('TOO_LARGE', '文件超过当前打包上限，请逐项下载')
       if (rangeLength !== undefined && received > rangeLength) throw incompleteMedia()
+      // 跨域时 Content-Encoding 可能不可读，实际解码字节数可以超过报头中的长度。
+      if (total !== undefined && received > total) total = undefined
+      if (reservation && received > reservation.bytes) {
+        await reservation.releasePeer()
+        controller.signal.throwIfAborted()
+        reservation = undefined
+      }
       chunks.push(new Uint8Array(value).buffer)
       onProgress(received, total)
     }
