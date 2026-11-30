@@ -6,6 +6,13 @@ import { normalizeUrl, extractFirstUrl, toPlayableUrl } from './text'
 // 身份信息只在解析期间使用，不暴露在 API 中。
 const identities = new WeakMap<ImageAsset, Set<string>>()
 const declaredLivePhotos = new WeakSet<ImageAsset>()
+// API arrays only contain usable assets; keep missing slots for subsequent parser merges.
+interface ImageSlots {
+  assets: ImageAsset[]
+  minImages: number
+  minLivePhotos: number
+}
+const slotsByVisibleImages = new WeakMap<ImageAsset[], ImageSlots>()
 
 function keys(asset: ImageAsset): Set<string> {
   return new Set([
@@ -15,16 +22,19 @@ function keys(asset: ImageAsset): Set<string> {
   ])
 }
 
-export function mergeImageAssets(first: ImageAsset[], second: ImageAsset[]): ImageAsset[] {
+function mergeSlots(assets: ImageAsset[]): ImageAsset[] {
   const result: ImageAsset[] = []
-  for (const asset of [...first, ...second]) {
+  for (const asset of assets) {
     const identity = keys(asset)
-    const matches = result.filter((entry) => [...keys(entry)].some((key) => identity.has(key)))
+    const matches = result.filter(
+      (entry) => entry === asset || [...keys(entry)].some((key) => identity.has(key)),
+    )
     if (!matches.length) {
       result.push(asset)
       continue
     }
     const existing = matches[0]
+    if (matches.length === 1 && existing === asset) continue
     const expectsLivePhoto =
       declaredLivePhotos.has(asset) || matches.some((entry) => declaredLivePhotos.has(entry))
     let merged = existing
@@ -48,25 +58,60 @@ export function mergeImageAssets(first: ImageAsset[], second: ImageAsset[]): Ima
   return result
 }
 
-export function extractImageAssets(input: unknown): ImageAsset[] {
-  return extractImageAssetsWithCompleteness(input).images
+function visibleImages(slots: ImageSlots): ImageAsset[] {
+  const images = slots.assets.filter((asset) => !!asset.url || !!asset.livePhotoUrl)
+  if (images.length !== slots.assets.length || slots.minImages || slots.minLivePhotos)
+    slotsByVisibleImages.set(images, slots)
+  return images
 }
 
-/** Preserve missing slots until resources with the same identity have been merged. */
-export function extractImageAssetsWithCompleteness(input: unknown): {
+function mergeImageSlots(lists: ImageSlots[]): ImageSlots {
+  return {
+    assets: mergeSlots(lists.flatMap((list) => list.assets)),
+    minImages: Math.max(0, ...lists.map((list) => list.minImages)),
+    minLivePhotos: Math.max(0, ...lists.map((list) => list.minLivePhotos)),
+  }
+}
+
+export function mergeImageAssets(first: ImageAsset[], second: ImageAsset[]): ImageAsset[] {
+  return visibleImages(
+    mergeImageSlots(
+      [first, second].map(
+        (assets) => slotsByVisibleImages.get(assets) ?? { assets, minImages: 0, minLivePhotos: 0 },
+      ),
+    ),
+  )
+}
+
+export function extractImageAssets(input: unknown): ImageAsset[] {
+  return extractImageLists([input]).images
+}
+
+export function extractImageLists(inputs: unknown[]): {
   images: ImageAsset[]
   imagesComplete: boolean
 } {
-  if (!Array.isArray(input)) {
-    return { images: [], imagesComplete: false }
-  }
+  const lists = inputs.filter(Array.isArray).map(extractSlots)
+  // Count distinct usable assets, not duplicate entries or placeholders, when choosing order.
+  const ranked = lists
+    .map((slots) => ({
+      slots,
+      usable: slots.assets.filter((asset) => !!asset.url || !!asset.livePhotoUrl).length,
+    }))
+    .sort((a, b) => b.usable - a.usable)
+  const images = visibleImages(
+    ranked.length === 1 ? ranked[0].slots : mergeImageSlots(ranked.map((list) => list.slots)),
+  )
+  return { images, imagesComplete: hasAllImageResources(images) }
+}
 
+function extractSlots(input: unknown[]): ImageSlots {
   const assets: ImageAsset[] = []
-  let unknownSlots = false
-
+  let unknownImages = 0
+  let unknownLivePhotos = 0
   for (const image of input) {
     if (!image || typeof image !== 'object' || Array.isArray(image)) {
-      unknownSlots = true
+      unknownImages++
       continue
     }
 
@@ -86,17 +131,25 @@ export function extractImageAssetsWithCompleteness(input: unknown): {
     }
     const uri = extractUri(object)
     if (uri) identities.set(asset, new Set(['uri:' + uri]))
-    if (object.video || object.video_play_addr || object.video_download_addr)
-      declaredLivePhotos.add(asset)
+    const live = !!(object.video || object.video_play_addr || object.video_download_addr)
+    // Without an identity, keep only a count. A fuller list can confirm the count without pairing by position.
+    if (!uri && !asset.url && !asset.livePhotoUrl) {
+      unknownImages++
+      if (live) unknownLivePhotos++
+      continue
+    }
+    if (live) declaredLivePhotos.add(asset)
     assets.push(asset)
   }
 
-  // Empty objects stay as internal missing slots. A known URI may connect an empty
-  // duplicate to recovered resources, but unrelated slots cannot disappear or pair by position.
-  const merged = mergeImageAssets([], assets)
+  const unique = mergeSlots(assets)
   return {
-    images: merged.filter((asset) => !!asset.url || !!asset.livePhotoUrl),
-    imagesComplete: !unknownSlots && hasAllImageResources(merged),
+    assets: unique,
+    minImages: unknownImages ? unique.length + unknownImages : 0,
+    minLivePhotos: unknownLivePhotos
+      ? unique.filter((asset) => asset.livePhotoUrl || declaredLivePhotos.has(asset)).length +
+        unknownLivePhotos
+      : 0,
   }
 }
 
@@ -207,9 +260,15 @@ export function isHighConfidenceImageResult(result: ParsedMediaResult): boolean 
 }
 
 export function hasAllImageResources(images: ImageAsset[]): boolean {
+  const slots = slotsByVisibleImages.get(images)
   return (
     images.length > 0 &&
-    images.every((image) => !!image.url && (!declaredLivePhotos.has(image) || !!image.livePhotoUrl))
+    (!slots ||
+      (images.length >= slots.minImages &&
+        images.filter((image) => !!image.livePhotoUrl).length >= slots.minLivePhotos)) &&
+    (slots?.assets ?? images).every(
+      (image) => !!image.url && (!declaredLivePhotos.has(image) || !!image.livePhotoUrl),
+    )
   )
 }
 

@@ -142,21 +142,42 @@ test('the fallback API rejects unsolicited partial content before offering an at
   expect((await response.json()).error.code).toBe('DOWNLOAD_FAILED')
 })
 
-test('the proxy permits a full 206 and explicit partial Range downloads', async () => {
+test('the proxy permits a full 206', async () => {
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => partial()),
   )
   const complete = await fetchMedia(new URL(primary), null, new AbortController().signal)
   expect(new Uint8Array(await complete.arrayBuffer())).toEqual(bytes)
+})
+
+test.each(['bytes 5-8/100', 'bytes 5-8/*'])(
+  'the proxy permits an explicit partial Range download with %s',
+  async (contentRange) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => partial({ 'Content-Range': contentRange })),
+    )
+    const range = await fetchMedia(new URL(primary), 'bytes=5-8', new AbortController().signal)
+    expect(range.status).toBe(206)
+    expect(range.headers.get('Content-Range')).toBe(contentRange)
+    expect(new Uint8Array(await range.arrayBuffer())).toEqual(bytes)
+  },
+)
+
+test.each([
+  { 'Content-Range': '' },
+  { 'Content-Range': 'bytes 8-5/100' },
+  { 'Content-Range': 'bytes 5-8/8' },
+  { 'Content-Range': 'bytes 5-8/100', 'Content-Length': '3' },
+])('the proxy refuses inconsistent range headers on resume: %j', async (headers) => {
   vi.stubGlobal(
     'fetch',
-    vi.fn(async () => partial({ 'Content-Range': 'bytes 0-3/100' })),
+    vi.fn(async () => partial(headers)),
   )
-  const range = await fetchMedia(new URL(primary), 'bytes=0-3', new AbortController().signal)
-  expect(range.status).toBe(206)
-  expect(range.headers.get('Content-Range')).toBe('bytes 0-3/100')
-  expect(new Uint8Array(await range.arrayBuffer())).toEqual(bytes)
+  await expect(
+    fetchMedia(new URL(primary), 'bytes=5-8', new AbortController().signal),
+  ).rejects.toHaveProperty('code', 'DOWNLOAD_FAILED')
 })
 
 test.each([new Uint8Array([1, 2]), new Uint8Array([1, 2, 3, 4, 5])])(

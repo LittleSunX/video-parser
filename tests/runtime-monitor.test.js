@@ -119,6 +119,24 @@ test('invalid input is not a server failure and HTTP 200 is not a completed tran
   expect(rules.proxy_transfer_errors).toMatchObject({ bad: true, value: 0.5, samples: 2 })
 })
 
+test('CORS preflights stay in HTTP status counts without distorting download alerts or transfers', () => {
+  const metrics = summary([
+    ...Array.from({ length: 20 }, (_, index) =>
+      record(index, 'request_response', { operation: 'download', status: 204 }),
+    ),
+    ...Array.from({ length: 20 }, (_, index) =>
+      record(20 + index, 'request_response', {
+        operation: 'download',
+        status: index < 4 ? 502 : 206,
+      }),
+    ),
+  ])
+  expect(metrics.responseStatuses.download).toEqual({ 204: 20, 206: 16, 502: 4 })
+  expect(metrics.download.unfinished).toBe(16)
+  const rules = evaluateRules(observation(now, healthy, metrics), monitorConfig())
+  expect(rules.proxy_request_errors).toMatchObject({ bad: true, value: 0.2, samples: 20 })
+})
+
 test('upstream rejection, timeout and latency rules use current version and sufficient samples', () => {
   const metrics = summary([
     record(1, 'upstream_attempt', {

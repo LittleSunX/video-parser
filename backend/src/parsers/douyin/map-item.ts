@@ -3,7 +3,7 @@ import { AppError } from '../../errors/app-error'
 import type { VideoInfo } from '../../types/video'
 import type { DouyinItem, ParsedMediaResult } from './types'
 import { normalizeAwemeId } from './items'
-import { extractImageAssetsWithCompleteness } from './images'
+import { extractImageLists } from './images'
 import { selectBestBitRateStream, toVideoStreamCandidate } from './streams'
 import { extractFirstUrl, normalizeUrl, normalizeText, readNumber, toPlayableUrl } from './text'
 
@@ -24,13 +24,12 @@ export function mapItemToVideoInfo(
     throw new AppError('VIDEO_ID_MISMATCH', '解析结果作品 ID 与目标作品不一致', 422)
   }
 
-  const rawImages = [
-    ...(item.image_post_info?.images ?? []),
-    ...(item.image_post_info?.image_list ?? []),
-    ...(item.images ?? []),
-    ...(item.image_list ?? []),
-  ]
-  const { images: imageAssets, imagesComplete } = extractImageAssetsWithCompleteness(rawImages)
+  const { images: imageAssets, imagesComplete } = extractImageLists([
+    item.image_post_info?.images,
+    item.image_post_info?.image_list,
+    item.images,
+    item.image_list,
+  ])
   const video = item.video ?? {}
   const author = item.author?.nickname ? normalizeText(item.author.nickname) : ''
   const musicUrl = optionalHttpUrl(extractFirstUrl(item.music?.play_url))

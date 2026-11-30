@@ -3,6 +3,7 @@ import { DouyinParser } from '../backend/src/parsers/douyin'
 import { mapItemToVideoInfo } from '../backend/src/parsers/douyin/map-item'
 import { extractImageAssets, hasAllImageResources } from '../backend/src/parsers/douyin/images'
 import { runParseStrategies } from '../backend/src/parsers/douyin/strategies'
+import { mergeKnownResults } from '../backend/src/parsers/douyin/ordered-candidates'
 import { buildImageFilename } from '../frontend/src/utils/download'
 import { downloadMediaArchive } from '../frontend/src/utils/batch-download'
 import { saveBlob } from '../frontend/src/utils/auto-download'
@@ -239,6 +240,59 @@ test.each([{}, null, [], 'unknown', { uri: 'unmatched' }, { video: {} }])(
     expect(mapped.video.images[0].url).toBe('https://p.douyinpic.com/one.jpg')
   },
 )
+
+test('a shorter fallback cannot confirm an image or live track missing from a known slot', async () => {
+  const still = (uri) => ({
+    uri,
+    watermark_free_download_url_list: ['https://p.douyinpic.com/' + uri + '.jpg'],
+  })
+  const missing = mapItemToVideoInfo({ images: [still('a'), { uri: 'b', video: {} }] }, url, id)
+  const short = mapItemToVideoInfo({ images: [still('a')] }, url, id)
+  const stills = mapItemToVideoInfo({ images: [still('a'), still('b')] }, url, id)
+  const recovered = mapItemToVideoInfo(
+    {
+      images: [still('a'), { ...still('b'), video: { play_addr: { uri: 'live-b' } } }],
+    },
+    url,
+    id,
+  )
+  const ordered = mergeKnownResults(missing, short)
+  expect(ordered.imagesComplete).toBe(false)
+  expect(ordered.video.images).toHaveLength(1)
+  const fetchLive = vi.fn(async () => recovered)
+  const result = await runParseStrategies([
+    { name: 'partial', run: async () => ordered },
+    { name: 'short', run: async () => short },
+    { name: 'stills', run: async () => stills },
+    { name: 'live', run: fetchLive },
+  ])
+  expect(fetchLive).toHaveBeenCalledOnce()
+  expect(result).toMatchObject({ imagesComplete: true, parseStatus: 'complete' })
+  expect(result.images).toHaveLength(2)
+  expect(result.images[1].livePhotoUrl).toContain('video_id=live-b')
+})
+
+test('a full image list supplies gallery order and cover while shorter lists enrich its entries', () => {
+  const still = (uri) => ({ uri, url_list: ['https://p.douyinpic.com/' + uri + '.jpg'] })
+  const mapped = mapItemToVideoInfo(
+    {
+      image_post_info: {
+        images: [
+          { ...still('b'), video: { play_addr: { uri: 'live-b' } } },
+          still('b'),
+          still('b'),
+        ],
+      },
+      images: [still('a'), still('b'), still('c')],
+    },
+    url,
+    id,
+  )
+  const urls = ['a', 'b', 'c'].map((key) => still(key).url_list[0])
+  expect(mapped.video.images.map((image) => image.url)).toEqual(urls)
+  expect(mapped.video.cover).toBe(urls[0])
+  expect(mapped.video.images[1].livePhotoUrl).toContain('video_id=live-b')
+})
 
 test('a resource-less duplicate with a known URI is restored by that same image', () => {
   const mapped = mapItemToVideoInfo(

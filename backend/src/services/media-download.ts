@@ -1,5 +1,5 @@
 import { AppError } from '../errors/app-error'
-import { validateFullMediaRange } from '../../../shared/media-response'
+import { validateFullMediaRange, validatePartialMediaRange } from '../../../shared/media-response'
 import { errorCode, type Diagnostics } from '../utils/diagnostics'
 
 const MEDIA_HOST_SUFFIXES = [
@@ -110,14 +110,16 @@ export async function fetchMedia(
     }
     if (!upstream.body || /^0+$/.test(upstream.headers.get('Content-Length')?.trim() ?? ''))
       throw new AppError('DOWNLOAD_FAILED', '媒体响应为空', 502)
-    const fullRange = range ? undefined : validateFullMediaRange(upstream)
-    if (fullRange?.valid === false) throw new AppError('DOWNLOAD_FAILED', '媒体响应不完整', 502)
+    const mediaRange = range
+      ? validatePartialMediaRange(upstream)
+      : validateFullMediaRange(upstream)
+    if (!mediaRange.valid) throw new AppError('DOWNLOAD_FAILED', '媒体响应不完整', 502)
     clearTimeout(timer)
     const body = guardMediaStream(
       upstream.body,
       controller,
       cleanup,
-      fullRange?.valid ? fullRange.length : undefined,
+      mediaRange.length,
       (outcome, bytes, error) =>
         trace?.emit('download_transfer', {
           outcome,

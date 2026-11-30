@@ -1613,3 +1613,17 @@ test('quick paste auto-parses URLs, keeps plain text editable and handles denial
   assert.equal(await app.handlePaste(), false)
   assert.match(app.notice.value, /手动粘贴/)
 })
+
+test('typing while the clipboard is pending preserves the edit and never parses stale text', async () => {
+  const parseMock = vi.fn()
+  const { app } = createApp(parseMock)
+  let finishRead
+  vi.mocked(readClipboardText).mockReturnValueOnce(new Promise((resolve) => (finishRead = resolve)))
+  const pending = app.handlePaste()
+  app.input.value = '手动输入的作品链接'
+  finishRead('https://v.douyin.com/old/')
+  assert.equal(await pending, undefined)
+  assert.equal(app.input.value, '手动输入的作品链接')
+  assert.equal(app.pasting.value, false)
+  assert.equal(parseMock.mock.calls.length, 0)
+})

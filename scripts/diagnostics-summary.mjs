@@ -150,7 +150,10 @@ export function createLogSummary({ maxRequests = 100_000, version } = {}) {
       const transfer = request.download_transfer
       if (
         transfer ||
-        (response?.operation === 'download' && response.status >= 200 && response.status < 300)
+        (response?.operation === 'download' &&
+          response.status >= 200 &&
+          response.status < 300 &&
+          response.status !== 204)
       ) {
         if (transfer?.outcome === 'success') download.complete++
         else if (transfer?.outcome === 'error') download.failed++

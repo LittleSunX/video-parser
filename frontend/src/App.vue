@@ -213,7 +213,7 @@ function submitOnEnter(event: KeyboardEvent) {
 }
 async function onPaste() {
   const started = await handlePaste()
-  if (!started) inputElement.value?.focus()
+  if (started === false) inputElement.value?.focus()
 }
 function saveAll() {
   return saveMode.value === 'motion' ? handleDownloadAllPreferred() : handleDownloadAllOriginals()

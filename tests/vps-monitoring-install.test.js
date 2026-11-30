@@ -161,6 +161,7 @@ test('installation preserves the private API directory and creates a root-only m
   const f = await fixture()
   const folder = join(f.etc, 'video-parser')
   await fs.mkdir(folder, { mode: 0o750 })
+  if (process.platform !== 'win32') await fs.chmod(folder, 0o750)
   const before = await fs.stat(folder)
   const operation = await prepareMonitoring(f.entries, f.options)
   await operation.install()

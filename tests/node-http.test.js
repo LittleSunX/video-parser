@@ -616,18 +616,26 @@ describe('shared core over real Node HTTP with an offline deterministic upstream
     expect((await response.json()).error.code).toBe('DOWNLOAD_FAILED')
   })
 
-  test('a short full-range body aborts the real HTTP response instead of completing silently', async () => {
-    upstream = (_request, response) => {
-      response.writeHead(206, {
-        'Content-Type': 'video/mp4',
-        'Content-Range': 'bytes 0-3/4',
-      })
-      response.end(Buffer.from([1, 2]))
-    }
-    await expect(
-      nativeFetch(origin + downloadPath()).then((response) => response.arrayBuffer()),
-    ).rejects.toThrow()
-  })
+  test.each([
+    ['full', undefined, 'bytes 0-3/4'],
+    ['resumed', 'bytes=5-', 'bytes 5-8/9'],
+  ])(
+    'a short %s 206 body aborts the real HTTP response instead of completing silently',
+    async (_kind, range, contentRange) => {
+      upstream = (_request, response) => {
+        response.writeHead(206, {
+          'Content-Type': 'video/mp4',
+          'Content-Range': contentRange,
+          'Transfer-Encoding': 'chunked',
+        })
+        response.end(Buffer.from([1, 2]))
+      }
+      const options = range ? { headers: { Range: range } } : undefined
+      await expect(
+        nativeFetch(origin + downloadPath(), options).then((response) => response.arrayBuffer()),
+      ).rejects.toThrow()
+    },
+  )
 
   test('chunked media ending without any bytes aborts the HTTP download', async () => {
     upstream = (_request, response) => {
