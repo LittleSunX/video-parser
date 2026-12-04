@@ -43,7 +43,7 @@
     "eslint-plugin-vue": "^10.11.1",
     "globals": "^16.5.0",
     "miniflare": "5.20260921.0-alpha",
-    "prettier": "^3.9.9",
+    "prettier": "^3.10.1",
     "typescript-eslint": "^8.70.1",
     "vitest": "^5.0.3"
   },
