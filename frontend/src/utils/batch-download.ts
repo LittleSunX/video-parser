@@ -92,16 +92,38 @@ export async function downloadMediaArchive(
 ): Promise<void> {
   if (session.part) return
   let received = [...session.files.values()].reduce((sum, file) => sum + file.size, 0)
+  let lastProgressMessage = ''
+  const emitProgress = (message: string) => {
+    if (message === lastProgressMessage) return
+    lastProgressMessage = message
+    onProgress(message)
+  }
   const update = (index: number, state: BatchItemStatus['state'], message: string) => {
+    const previous = session.items[index]
+    if (previous && previous.state === state && previous.message === message) return
     session.items[index] = { filename: jobs[index].filename, state, message }
     onItems(session.items.map((item) => ({ ...item })))
   }
+  const buildArchiveFiles = () => {
+    const archiveFiles = new Map<string, Blob>()
+    for (const [name, file] of session.files) {
+      let entryName = imageFilename(name, file.type)
+      if (archiveFiles.has(entryName)) {
+        const dot = entryName.lastIndexOf('.')
+        const base = dot > 0 ? entryName.slice(0, dot) : entryName
+        const ext = dot > 0 ? entryName.slice(dot) : ''
+        let suffix = 2
+        while (archiveFiles.has(`${base}_${suffix}${ext}`)) suffix += 1
+        entryName = `${base}_${suffix}${ext}`
+      }
+      archiveFiles.set(entryName, file)
+    }
+    return archiveFiles
+  }
   const preparePart = async (final: boolean) => {
-    onProgress(`正在打包第 ${session.partNumber} 包…`)
-    const blob = await createMediaArchive(
-      new Map([...session.files].map(([name, file]) => [imageFilename(name, file.type), file])),
-      signal,
-    )
+    emitProgress(`正在打包第 ${session.partNumber} 包…`)
+    const archiveFiles = buildArchiveFiles()
+    const blob = await createMediaArchive(archiveFiles, signal)
     signal.throwIfAborted()
     session.part = {
       blob,
@@ -110,7 +132,7 @@ export async function downloadMediaArchive(
           ? filename
           : filename.replace(/\.zip$/i, '') + `_第${session.partNumber}包.zip`,
       number: session.partNumber,
-      count: session.files.size,
+      count: archiveFiles.size,
       final,
     }
     for (let i = 0; i < session.nextIndex; i++) {
@@ -120,10 +142,10 @@ export async function downloadMediaArchive(
     session.files.clear()
     if (session.partNumber === 1 && final) {
       saveArchivePart(session, save)
-      onProgress(`已将 ${jobs.length} / ${jobs.length} 项打包，已请求浏览器保存 ZIP`)
+      emitProgress(`已将 ${jobs.length} / ${jobs.length} 项打包，已请求浏览器保存 ZIP`)
       return
     }
-    onProgress(
+    emitProgress(
       `第 ${session.partNumber} 包已准备好（${session.part.count} 项），请点击保存${final ? '，这是最后一包' : '后继续下一包'}`,
     )
   }
@@ -184,28 +206,34 @@ export async function downloadMediaArchive(
         pendingBytes.set(index, bytes)
         update(index, 'receiving', `已获取 ${(bytes / 1024 / 1024).toFixed(1)} MB`)
         const inFlight = [...pendingBytes.values()].reduce((sum, value) => sum + value, 0)
-        onProgress(
-          `正在获取 ${index + 1} / ${jobs.length}，累计 ${((received + inFlight) / 1024 / 1024).toFixed(1)} MB`,
+        const currentNumber = Math.min(session.nextIndex + 1, jobs.length)
+        emitProgress(
+          `正在获取 ${currentNumber} / ${jobs.length}，累计 ${((received + inFlight) / 1024 / 1024).toFixed(1)} MB`,
         )
       },
     }
     try {
       return await fetchMediaBlob(job.url, options, kind, limit)
     } catch (error) {
+      pendingBytes.delete(index)
       taskSignal.throwIfAborted()
       if (canPrefetch) await discardPrefetch()
       if (error instanceof MediaDownloadError && error.code === 'TOO_LARGE') throw error
-      pendingBytes.delete(index)
-      return fetchMediaBlob(
-        buildDownloadUrl(job.url, job.filename),
-        {
-          ...options,
-          responseTimeoutMs: 30000,
-          readTimeoutMs: 45000,
-        },
-        kind,
-        limit,
-      )
+      try {
+        return await fetchMediaBlob(
+          buildDownloadUrl(job.url, job.filename),
+          {
+            ...options,
+            responseTimeoutMs: 30000,
+            readTimeoutMs: 45000,
+          },
+          kind,
+          limit,
+        )
+      } catch (proxyError) {
+        pendingBytes.delete(index)
+        throw proxyError
+      }
     }
   }
 

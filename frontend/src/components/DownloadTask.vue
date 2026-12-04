@@ -12,12 +12,12 @@ defineProps<{
 
 <template>
   <article class="download-task" :class="{ 'is-failed': state === 'failed' }">
-    <div class="task-heading" role="status" aria-live="polite">
+    <div class="task-heading" role="status">
       <span v-if="busy" class="button-spinner" aria-hidden="true" />
       <AppIcon v-else :name="state === 'handed-off' ? 'check' : 'download'" />
       <strong>{{ heading }}</strong>
     </div>
-    <p class="task-message" role="status" aria-live="polite">{{ message }}</p>
+    <p class="task-message">{{ message }}</p>
     <progress
       v-if="busy"
       class="download-progress"

@@ -1,16 +1,15 @@
 import { parseRequestBody } from '../../../shared/parse-request.mjs'
-import type { VideoInfo } from '../types/video'
+import type { ValidatedVideoInfo } from '../types/video'
+import { apiBaseUrl } from '../utils/api-base'
 import { readVideoResponse } from './response'
 import { readParseStream } from './parse-stream'
 import { createParseDiagnostics, ParseError, type ParseStage } from './parse-error'
 
-const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
-
 export async function parseVideo(
   input: string,
   signal?: AbortSignal,
-  onPreview?: (video: VideoInfo) => void,
-): Promise<VideoInfo> {
+  onPreview?: (video: ValidatedVideoInfo) => void,
+): Promise<ValidatedVideoInfo> {
   const started = performance.now()
   let response: Response | undefined
   let responseMs: number | undefined
@@ -46,7 +45,8 @@ export async function parseVideo(
     responseMs = Math.round(performance.now() - started)
     stage = 'response'
     streaming =
-      response.headers.get('Content-Type')?.split(';')[0]?.trim() === 'application/x-ndjson'
+      response.headers.get('Content-Type')?.split(';')[0]?.trim().toLowerCase() ===
+      'application/x-ndjson'
     const result = streaming
       ? await readParseStream(response, signal, (candidate) => {
           firstPreviewMs ??= Math.round(performance.now() - started)

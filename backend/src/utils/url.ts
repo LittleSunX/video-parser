@@ -5,11 +5,31 @@ import { extractDouyinVideoId } from './douyin-id'
 
 export { extractDouyinVideoId } from './douyin-id'
 
-const SUPPORTED_HOST_SUFFIXES = ['douyin.com', 'iesdouyin.com']
-export const PARSER_HOST_SUFFIXES = ['douyin.com', 'iesdouyin.com', 'amemv.com', 'snssdk.com']
+export const SUPPORTED_HOST_SUFFIXES = ['douyin.com', 'iesdouyin.com'] as const
+export const PARSER_HOST_SUFFIXES = [
+  'douyin.com',
+  'iesdouyin.com',
+  'amemv.com',
+  'snssdk.com',
+] as const
+
+const TRAILING_URL_PUNCTUATION = new Set('，。；！？、）】》」』),.;!?')
 
 export const MOBILE_USER_AGENT =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+
+function trimTrailingPunctuation(value: string): string {
+  let end = value.length
+  while (end > 0 && TRAILING_URL_PUNCTUATION.has(value[end - 1]!)) end -= 1
+  return value.slice(0, end)
+}
+
+export function isHostInSuffixes(hostname: string, allowedSuffixes: readonly string[]): boolean {
+  const normalized = hostname.toLowerCase()
+  return allowedSuffixes.some(
+    (suffix) => normalized === suffix || normalized.endsWith('.' + suffix),
+  )
+}
 
 export function extractUrl(input: string): URL {
   const match = input.match(/https?:\/\/[^\s<>"']+/i)
@@ -18,7 +38,7 @@ export function extractUrl(input: string): URL {
     throw new AppError('INVALID_URL', '没有找到有效的视频链接')
   }
 
-  const cleaned = match[0].replace(/[，。；！？、）】》」』),.;!?]+$/g, '')
+  const cleaned = trimTrailingPunctuation(match[0])
 
   try {
     return new URL(cleaned)
@@ -28,35 +48,43 @@ export function extractUrl(input: string): URL {
 }
 
 export function validateSupportedUrl(url: URL): void {
-  validateAllowedHostUrl(
-    url,
-    SUPPORTED_HOST_SUFFIXES,
-    'UNSUPPORTED_PLATFORM',
-    '目前支持抖音公开作品，请粘贴抖音分享链接',
-  )
+  validateAllowedHostUrl(url, SUPPORTED_HOST_SUFFIXES, {
+    disallowedCode: 'UNSUPPORTED_PLATFORM',
+    disallowedMessage: '目前支持抖音公开作品，请粘贴抖音分享链接',
+  })
 }
 
-function validateAllowedHostUrl(
+export interface AllowedHostOptions {
+  protocolMessage?: string
+  disallowedCode?: string
+  disallowedMessage?: string
+  status?: number
+}
+
+export function validateAllowedHostUrl(
   url: URL,
   allowedSuffixes: readonly string[],
-  disallowedCode = 'INVALID_URL',
-  disallowedMessage = '上游重定向地址不在允许的域名中',
+  {
+    protocolMessage = '仅支持 HTTPS 链接',
+    disallowedCode = 'INVALID_URL',
+    disallowedMessage = '上游重定向地址不在允许的域名中',
+    status = 400,
+  }: AllowedHostOptions = {},
 ): void {
   if (url.protocol !== 'https:') {
-    throw new AppError('INVALID_URL', '仅支持 HTTPS 链接')
+    throw new AppError(status >= 500 ? disallowedCode : 'INVALID_URL', protocolMessage, status)
   }
 
   if (url.username || url.password || (url.port && url.port !== '443')) {
-    throw new AppError('INVALID_URL', '链接不能包含登录信息或自定义端口')
+    throw new AppError(
+      status >= 500 ? disallowedCode : 'INVALID_URL',
+      '链接不能包含登录信息或自定义端口',
+      status,
+    )
   }
 
-  const hostname = url.hostname.toLowerCase()
-  const allowed = allowedSuffixes.some(
-    (suffix) => hostname === suffix || hostname.endsWith('.' + suffix),
-  )
-
-  if (!allowed) {
-    throw new AppError(disallowedCode, disallowedMessage)
+  if (!isHostInSuffixes(url.hostname, allowedSuffixes)) {
+    throw new AppError(disallowedCode, disallowedMessage, status)
   }
 }
 
@@ -79,14 +107,21 @@ export async function fetchParserGet(
 
   for (let index = 0; index <= 6; index += 1) {
     signal?.throwIfAborted()
-    validateAllowedHostUrl(current, allowedHosts)
+    validateAllowedHostUrl(
+      current,
+      allowedHosts,
+      index > 0 ? { disallowedCode: 'REQUEST_FAILED', status: 502 } : undefined,
+    )
     const response = await fetch(current.toString(), {
       method: 'GET',
       headers,
       redirect: 'manual',
       signal,
     })
-    signal?.throwIfAborted()
+    if (signal?.aborted) {
+      if (!response.bodyUsed) void response.body?.cancel().catch(() => {})
+      signal.throwIfAborted()
+    }
 
     if (![301, 302, 303, 307, 308].includes(response.status)) {
       return {
@@ -100,7 +135,11 @@ export async function fetchParserGet(
     if (!location) {
       throw new AppError('REQUEST_FAILED', '上游重定向缺少目标地址', 502)
     }
-    current = new URL(location, current)
+    try {
+      current = new URL(location, current)
+    } catch {
+      throw new AppError('REQUEST_FAILED', '上游重定向地址格式无效', 502)
+    }
   }
 
   throw new AppError('REQUEST_FAILED', '上游重定向次数过多', 502)
@@ -160,6 +199,10 @@ export async function resolveSupportedUrl(inputUrl: URL, signal?: AbortSignal): 
       }
 
       current = new URL(location, current)
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (error instanceof AppError) throw error
+      throw new AppError('URL_RESOLVE_FAILED', '展开分享链接失败，请稍后重试', 502)
     } finally {
       // 取消未消费的响应，不等待远端清理完成，以免拖延下一跳。
       if (!response.bodyUsed) void response.body?.cancel().catch(() => {})

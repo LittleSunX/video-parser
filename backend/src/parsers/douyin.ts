@@ -6,14 +6,16 @@ import type { VideoInfo } from '../types/video'
 import {
   extractDouyinVideoId,
   fetchParserGet,
+  isHostInSuffixes,
   MOBILE_USER_AGENT,
   PARSER_HOST_SUFFIXES,
+  SUPPORTED_HOST_SUFFIXES,
 } from '../utils/url'
 import type { VideoParser } from './base'
 import type { ParsedMediaResult } from './douyin/types'
 import { mapItemToVideoInfo } from './douyin/map-item'
 import { findMediaItem, findFilterReason } from './douyin/items'
-import { extractRouterData, pageMatchesExpectedVideo, extractMeta } from './douyin/page'
+import { extractRouterData, pageMatchesExpectedVideo, extractMetaMap } from './douyin/page'
 import { runParseStrategies } from './douyin/strategies'
 import { createAttemptScheduler, type AttemptScheduler } from './douyin/attempt-scheduler'
 import { runOrderedCandidates } from './douyin/ordered-candidates'
@@ -21,13 +23,7 @@ import { runOrderedCandidates } from './douyin/ordered-candidates'
 export class DouyinParser implements VideoParser {
   supports(url: string): boolean {
     try {
-      const hostname = new URL(url).hostname.toLowerCase()
-      return (
-        hostname === 'douyin.com' ||
-        hostname.endsWith('.douyin.com') ||
-        hostname === 'iesdouyin.com' ||
-        hostname.endsWith('.iesdouyin.com')
-      )
+      return isHostInSuffixes(new URL(url).hostname, SUPPORTED_HOST_SUFFIXES)
     } catch {
       return false
     }
@@ -160,23 +156,29 @@ export class DouyinParser implements VideoParser {
     attempts?: AttemptScheduler,
   ): Promise<ParsedMediaResult> {
     const candidates = [
-      sourceUrl.toString(),
-      'https://www.iesdouyin.com/share/video/' + videoId + '/',
-      'https://www.iesdouyin.com/share/video/' + videoId + '/?app=aweme',
-      'https://www.iesdouyin.com/share/video/' + videoId + '/?from_ssr=1',
-      'https://www.iesdouyin.com/share/note/' + videoId + '/',
-      'https://www.iesdouyin.com/share/slides/' + videoId + '/',
-      'https://m.douyin.com/share/note/' + videoId,
+      { url: sourceUrl.toString(), label: 'source-page' as const },
+      {
+        url: 'https://www.iesdouyin.com/share/video/' + videoId + '/',
+        label: 'share-video' as const,
+      },
+      {
+        url: 'https://www.iesdouyin.com/share/video/' + videoId + '/?app=aweme',
+        label: 'share-video-app' as const,
+      },
+      {
+        url: 'https://www.iesdouyin.com/share/video/' + videoId + '/?from_ssr=1',
+        label: 'share-video-ssr' as const,
+      },
+      {
+        url: 'https://www.iesdouyin.com/share/note/' + videoId + '/',
+        label: 'share-note' as const,
+      },
+      {
+        url: 'https://www.iesdouyin.com/share/slides/' + videoId + '/',
+        label: 'share-slides' as const,
+      },
+      { url: 'https://m.douyin.com/share/note/' + videoId, label: 'mobile-note' as const },
     ]
-    const endpointLabels = [
-      'source-page',
-      'share-video',
-      'share-video-app',
-      'share-video-ssr',
-      'share-note',
-      'share-slides',
-      'mobile-note',
-    ] as const
 
     let lastError: string | undefined
 
@@ -186,7 +188,7 @@ export class DouyinParser implements VideoParser {
       const diagnostic = createUpstreamAttempt(
         trace,
         'mobile-ssr',
-        endpointLabels[index],
+        candidate.label,
         index + 1,
         signal,
       )
@@ -198,7 +200,7 @@ export class DouyinParser implements VideoParser {
         const response = await diagnostic.response(
           async () =>
             (
-              await fetchParserGet(candidate, {
+              await fetchParserGet(candidate.url, {
                 headers: buildPageHeaders(),
                 signal: requestSignal,
               })
@@ -265,25 +267,35 @@ export class DouyinParser implements VideoParser {
     retain?: (result: ParsedMediaResult | undefined) => void,
   ): Promise<ParsedMediaResult> {
     const endpoints = [
-      'https://api5-normal-c-hl.amemv.com/aweme/v1/feed/?aweme_id=' +
-        encodeURIComponent(videoId) +
-        '&aid=6383',
-      'https://api5-normal-c-hl.amemv.com/aweme/v1/feed/?aweme_id=' +
-        encodeURIComponent(videoId) +
-        '&aid=1128',
-      'https://aweme.snssdk.com/aweme/v1/feed/?aweme_id=' +
-        encodeURIComponent(videoId) +
-        '&aid=6383',
-      'https://aweme.snssdk.com/aweme/v1/feed/?aweme_id=' +
-        encodeURIComponent(videoId) +
-        '&aid=1128',
+      {
+        url:
+          'https://api5-normal-c-hl.amemv.com/aweme/v1/feed/?aweme_id=' +
+          encodeURIComponent(videoId) +
+          '&aid=6383',
+        label: 'feed-amemv-6383' as const,
+      },
+      {
+        url:
+          'https://api5-normal-c-hl.amemv.com/aweme/v1/feed/?aweme_id=' +
+          encodeURIComponent(videoId) +
+          '&aid=1128',
+        label: 'feed-amemv-1128' as const,
+      },
+      {
+        url:
+          'https://aweme.snssdk.com/aweme/v1/feed/?aweme_id=' +
+          encodeURIComponent(videoId) +
+          '&aid=6383',
+        label: 'feed-snssdk-6383' as const,
+      },
+      {
+        url:
+          'https://aweme.snssdk.com/aweme/v1/feed/?aweme_id=' +
+          encodeURIComponent(videoId) +
+          '&aid=1128',
+        label: 'feed-snssdk-1128' as const,
+      },
     ]
-    const endpointLabels = [
-      'feed-amemv-6383',
-      'feed-amemv-1128',
-      'feed-snssdk-6383',
-      'feed-snssdk-1128',
-    ] as const
 
     const candidateSignal = signal ?? new AbortController().signal
     const scheduler = attempts ?? createAttemptScheduler(candidateSignal, () => {})
@@ -292,10 +304,11 @@ export class DouyinParser implements VideoParser {
       candidateSignal,
       scheduler,
       async (index, attemptSignal) => {
+        const endpoint = endpoints[index]!
         const diagnostic = createUpstreamAttempt(
           trace,
           'mobile-feed',
-          endpointLabels[index],
+          endpoint.label,
           index + 1,
           attemptSignal,
         )
@@ -305,7 +318,7 @@ export class DouyinParser implements VideoParser {
           const response = await diagnostic.response(
             async () =>
               (
-                await fetchParserGet(endpoints[index], {
+                await fetchParserGet(endpoint.url, {
                   headers: {
                     'User-Agent': MOBILE_USER_AGENT,
                     Accept: 'application/json, text/plain, */*',
@@ -321,10 +334,13 @@ export class DouyinParser implements VideoParser {
             return
           }
 
-          const data = await diagnostic.read(
-            async () => JSON.parse(await readUpstreamText(response, requestSignal)) as unknown,
-          )
+          const text = await diagnostic.read(() => readUpstreamText(response, requestSignal))
+          if (!text.trim()) {
+            diagnostic.result('empty_response')
+            return
+          }
           const result = diagnostic.extract(() => {
+            const data = JSON.parse(text) as unknown
             const item = findMediaItem(data, videoId)
             return item ? mapItemToVideoInfo(item, sourceUrl, videoId) : undefined
           })
@@ -390,14 +406,15 @@ export class DouyinParser implements VideoParser {
           throw new AppError('VIDEO_NOT_FOUND', '当前页面返回的视频 ID 与目标视频不一致', 422)
         }
 
-        const title = collapseWhitespace(extractMeta(html, 'og:title') ?? '抖音视频')
-        const rawAuthor = extractMeta(html, 'author')
+        const meta = extractMetaMap(html)
+        const title = collapseWhitespace(meta.get('og:title') ?? '抖音视频')
+        const rawAuthor = meta.get('author')
         const author = rawAuthor ? collapseWhitespace(rawAuthor) : ''
-        const cover = normalizeHttpMetaUrl(extractMeta(html, 'og:image'))
+        const cover = normalizeHttpMetaUrl(meta.get('og:image'))
         const videoUrl =
-          normalizeHttpMetaUrl(extractMeta(html, 'og:video:secure_url')) ??
-          normalizeHttpMetaUrl(extractMeta(html, 'og:video')) ??
-          normalizeHttpMetaUrl(extractMeta(html, 'twitter:player:stream'))
+          normalizeHttpMetaUrl(meta.get('og:video:secure_url')) ??
+          normalizeHttpMetaUrl(meta.get('og:video')) ??
+          normalizeHttpMetaUrl(meta.get('twitter:player:stream'))
 
         if (!videoUrl) {
           diagnostic.result('resource_missing')

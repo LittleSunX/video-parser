@@ -11,7 +11,15 @@ export async function createMediaArchive(
   const zip = new Zip((error, data, final) => {
     if (error) failure = error
     else {
-      if (data.byteLength) chunks.push(new Blob([new Uint8Array(data).buffer]))
+      if (data.byteLength) {
+        const buffer =
+          data.byteOffset === 0 &&
+          data.byteLength === data.buffer.byteLength &&
+          data.buffer instanceof ArrayBuffer
+            ? data.buffer
+            : new Uint8Array(data).buffer
+        chunks.push(new Blob([buffer]))
+      }
       complete = final
     }
   })

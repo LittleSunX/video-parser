@@ -2,8 +2,12 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { readFileSync } from 'node:fs'
-import MobileDownloadBar from '../frontend/src/components/MobileDownloadBar.vue'
+import DownloadTask from '../frontend/src/components/DownloadTask.vue'
 import ImageGallery from '../frontend/src/components/ImageGallery.vue'
+import MobileDownloadBar from '../frontend/src/components/MobileDownloadBar.vue'
+import ShareLinkForm from '../frontend/src/components/ShareLinkForm.vue'
+import TransferPanel from '../frontend/src/components/TransferPanel.vue'
+import VideoPreview from '../frontend/src/components/VideoPreview.vue'
 
 afterEach(() => vi.unstubAllGlobals())
 const render = (component, props) => renderToString(createSSRApp(component, props))
@@ -86,21 +90,46 @@ test.each([
   expect(accessibleName).toContain(label)
 })
 
-test('the sidebar no longer duplicates item saves, while the parser remains directly accessible', () => {
+test('image gallery uses no-referrer on images, role=group for switches, and avoids duplicate zoom tab stops', async () => {
+  const html = await render(ImageGallery, {
+    images: [{ url: 'https://example.com/a.jpg' }, { url: 'https://example.com/b.jpg' }],
+    title: '测试图文',
+    selectedIndex: 0,
+    downloadDisabled: false,
+  })
+  expect(html).toContain('referrerpolicy="no-referrer"')
+  expect(html).toContain('role="group"')
+  expect(html).not.toContain('role="tablist"')
+  expect(html).toContain('<span class="expand-button icon-button" aria-hidden="true">')
+})
+
+test('the sidebar no longer duplicates item saves, while the parser form stays directly accessible', async () => {
   const app = readFileSync(new URL('../frontend/src/App.vue', import.meta.url), 'utf8')
   expect(app.includes('class="current-save"')).toBe(false)
   expect(app).toContain('@save-live="handleDownloadLivePhoto"')
   expect(app).toContain('<header class="hero">')
-  expect(app).toContain(
-    '<form class="parser-form" :aria-busy="loading" @submit.prevent="handleParse">',
-  )
+  expect(app).toContain('<ShareLinkForm')
+
+  const formHtml = await render(ShareLinkForm, {
+    modelValue: '',
+    loading: false,
+    pasting: false,
+    canPaste: true,
+    canSubmit: false,
+    previewing: false,
+    showHint: true,
+  })
+  expect(formHtml).toContain('<form class="parser-form" aria-busy="false">')
+  expect(formHtml).toContain('解析链接')
 })
 
 test('desktop images get a larger bounded canvas and a narrower information column', () => {
-  const styles = readFileSync(new URL('../frontend/src/styles.css', import.meta.url), 'utf8')
-  const desktop = styles.split('@media')[0]
-  expect(desktop.includes('grid-template-columns: minmax(0, 1fr) 330px;')).toBe(true)
-  expect(desktop.includes('height: clamp(420px, calc(100dvh - 340px), 600px);')).toBe(true)
+  const styles = readFileSync(
+    new URL('../frontend/src/styles/gallery.css', import.meta.url),
+    'utf8',
+  )
+  expect(styles.includes('grid-template-columns: minmax(0, 1fr) 330px;')).toBe(true)
+  expect(styles.includes('height: clamp(420px, calc(100dvh - 340px), 600px);')).toBe(true)
 })
 
 test('a single item still uses the main save controls without duplicate image actions', async () => {
@@ -113,4 +142,67 @@ test('a single item still uses the main save controls without duplicate image ac
     downloadDisabled: false,
   })
   expect(html.includes('class="image-save-actions"')).toBe(false)
+})
+
+test('video preview renders empty-image works accurately instead of labeling them as video', async () => {
+  const html = await render(VideoPreview, {
+    video: { platform: 'douyin', mediaType: 'image', title: '空图集', images: [] },
+    title: '空图集',
+    mediaLabel: '图文',
+    metaSummary: '',
+  })
+  expect(html).toContain('00 <span>/ IMAGE</span>')
+  expect(html).toContain('暂未获取到图集图片，可尝试重新解析')
+  expect(html).not.toContain('VIDEO')
+})
+
+test('download task does not attach aria-live to rapid progress messages and transfer panel allows dismissing expired batches', async () => {
+  const taskHtml = await render(DownloadTask, {
+    heading: '下载视频',
+    message: '正在下载 50%',
+    busy: true,
+    progress: 50,
+  })
+  expect(taskHtml).toContain('<p class="task-message">正在下载 50%</p>')
+  expect(taskHtml).not.toContain('aria-live="polite"')
+
+  const idleDownload = {
+    downloading: false,
+    status: '',
+    progress: undefined,
+    label: '',
+    state: 'idle',
+    needsReparse: false,
+    canSaveAgain: false,
+    cancel: () => {},
+    saveAgain: () => {},
+  }
+  const panelHtml = await render(TransferPanel, {
+    loading: false,
+    bufferBusy: false,
+    canSubmit: true,
+    pendingBatch: true,
+    coverDownload: idleDownload,
+    imageDownload: idleDownload,
+    imageDownloadName: '图片',
+    musicDownload: idleDownload,
+    batchDownloading: false,
+    batchProgress: '暂存已到期，请重新点击保存。',
+    batchProgressPercent: undefined,
+    batchItems: [],
+    batchCanRetry: false,
+    batchFailed: false,
+    batchHasCache: false,
+    batchPart: null,
+    batchCanContinue: false,
+    canSaveBatchAgain: false,
+    videoDownloading: false,
+    downloadStatus: '',
+    downloadProgress: undefined,
+    downloadLabel: '',
+    downloadState: 'idle',
+    downloadNeedsReparse: false,
+    canSaveVideoAgain: false,
+  })
+  expect(panelHtml).toContain('结束任务')
 })

@@ -1,7 +1,7 @@
 import { AppError } from '../errors/app-error'
-import type { ApiError, ApiResponse, VideoInfo } from '../types/video'
+import type { ApiError, VideoInfo } from '../types/video'
 import { errorCode, mediaCounts, type Diagnostics } from '../utils/diagnostics'
-import { errorResponse } from '../utils/error-response'
+import { toPublicError } from '../utils/error-response'
 import { optionsResponse } from '../utils/response'
 import { parseVideo } from './parse-service'
 
@@ -33,6 +33,7 @@ export function parseStreamResponse(
   let closed = false
   let output: ReadableStreamDefaultController<Uint8Array>
   let outcome: 'success' | 'error' | 'cancelled' = 'success'
+  let errorStatus: number | undefined
   const cleanup = () => clientSignal.removeEventListener('abort', onAbort)
   const onAbort = () => {
     if (closed) return
@@ -57,6 +58,11 @@ export function parseStreamResponse(
       output = controller
       if (clientSignal.aborted) {
         onAbort()
+        trace.emit('parse_stream_complete', {
+          operation: 'parse',
+          outcome: 'cancelled',
+          durationMs: 0,
+        })
         return
       }
       clientSignal.addEventListener('abort', onAbort, { once: true })
@@ -77,10 +83,10 @@ export function parseStreamResponse(
         } catch (error) {
           if (!closed) {
             outcome = 'error'
-            trace.emit('request_error', { code: errorCode(error) })
-            const response = errorResponse(error, 'parse')
-            const payload = (await response.json()) as ApiResponse<never>
-            if (!payload.success) send({ type: 'error', error: payload.error })
+            const publicError = toPublicError(error, 'parse')
+            errorStatus = publicError.status
+            trace.emit('request_error', { code: errorCode(error), status: publicError.status })
+            send({ type: 'error', error: { code: publicError.code, message: publicError.message } })
             close()
           }
         } finally {
@@ -88,6 +94,7 @@ export function parseStreamResponse(
           trace.emit('parse_stream_complete', {
             operation: 'parse',
             outcome,
+            ...(errorStatus === undefined ? {} : { status: errorStatus }),
             durationMs: Math.max(0, Date.now() - started),
           })
         }

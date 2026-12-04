@@ -7,10 +7,16 @@ import { directDownloadFallbackMessage } from '../utils/download-error'
 import { useFileDownload } from './useFileDownload'
 import {
   createDownloadBufferBudget,
+  effectiveVideoBufferBytes,
   PAGE_BUFFER_BUDGET_BYTES,
-  VIDEO_BUFFER_BYTES,
 } from '../utils/download-buffer'
 import { createPreparedDownload } from '../utils/prepared-download'
+import {
+  createNativeDownloadRegistry,
+  formatDownloadProgress,
+  REPARSE_ERROR_CODES,
+  type DownloadState,
+} from '../utils/transfer-helpers'
 import {
   buildCoverFilename,
   buildImageFilename,
@@ -105,11 +111,9 @@ export function useMediaDownloads(
   const downloadStatus = ref('')
   const downloadProgress = ref<number | undefined>(undefined)
   const downloadLabel = ref('视频')
-  const downloadState = ref<'receiving' | 'handed-off' | 'fallback' | 'cancelled' | 'failed'>(
-    'receiving',
-  )
+  const downloadState = ref<DownloadState>('receiving')
   const downloadNeedsReparse = ref(false)
-  const nativeDownloads = new Set<() => void>()
+  const nativeDownloads = createNativeDownloadRegistry()
   let nativeRequestNumber = 0
   let downloadController: AbortController | undefined
   let releaseVideoBuffer: (() => void) | undefined
@@ -135,18 +139,14 @@ export function useMediaDownloads(
     let dispose: (() => void) | undefined
     try {
       dispose = triggerDownload(url, filename, (error) => {
-        if (dispose) nativeDownloads.delete(dispose)
+        nativeDownloads.release(dispose)
         if (video.value !== current || requestNumber !== nativeRequestNumber) return
         downloadState.value = 'failed'
         downloadStatus.value = error.message
-        downloadNeedsReparse.value = [
-          'MEDIA_UNAVAILABLE',
-          'INVALID_URL',
-          'DOWNLOAD_FAILED',
-        ].includes(error.code)
+        downloadNeedsReparse.value = REPARSE_ERROR_CODES.has(error.code)
         showNotice(error.message, 6000)
       })
-      if (typeof dispose === 'function') nativeDownloads.add(dispose)
+      nativeDownloads.track(dispose)
     } catch {
       downloadState.value = 'failed'
       downloadStatus.value = '未能发起下载，请重试。'
@@ -156,8 +156,7 @@ export function useMediaDownloads(
 
   function stopNativeDownloads() {
     nativeRequestNumber++
-    for (const dispose of nativeDownloads) dispose()
-    nativeDownloads.clear()
+    nativeDownloads.clearAll()
   }
 
   async function handleCopyVideoUrl() {
@@ -175,10 +174,11 @@ export function useMediaDownloads(
     const current = video.value
     if (!current?.videoUrl) return
     const url = videoDirectUrl.value ?? current.videoUrl
+    const maxBufferBytes = effectiveVideoBufferBytes()
     if (
       typeof current.videoSize === 'number' &&
       Number.isSafeInteger(current.videoSize) &&
-      current.videoSize > VIDEO_BUFFER_BYTES
+      current.videoSize > maxBufferBytes
     ) {
       startNativeDownload(url, buildVideoFilename(current), '文件较大，已交给浏览器下载')
       return
@@ -188,6 +188,7 @@ export function useMediaDownloads(
       onSourceReady(url) {
         if (video.value === current) selectedVideoLink.value = { video: current, url }
       },
+      maxBufferBytes,
     })
   }
 
@@ -196,7 +197,11 @@ export function useMediaDownloads(
     url: string,
     filename: string,
     label: string,
-    sources?: { alternativeUrls?: string[]; onSourceReady?: (url: string) => void },
+    sources?: {
+      alternativeUrls?: string[]
+      onSourceReady?: (url: string) => void
+      maxBufferBytes?: number
+    },
   ) {
     if (videoDownloading.value || !canStartSingleDownload()) return
     const release = bufferBudget.acquire(videoOwner, PAGE_BUFFER_BUDGET_BYTES)
@@ -219,24 +224,27 @@ export function useMediaDownloads(
     downloadStatus.value = '正在连接下载…'
     let nativeUrl = url
     try {
-      const blob = await fetchMediaBlob(url, {
-        signal: controller.signal,
-        ...sources,
-        onSourceTooLarge(candidate) {
-          nativeUrl = candidate
+      const blob = await fetchMediaBlob(
+        url,
+        {
+          signal: controller.signal,
+          alternativeUrls: sources?.alternativeUrls,
+          onSourceReady: sources?.onSourceReady,
+          onSourceTooLarge(candidate) {
+            nativeUrl = candidate
+          },
+          // 持续收到数据时不限总时长，连接和读取停滞仍由各自超时保护。
+          totalTimeoutMs: 0,
+          onProgress(received, total) {
+            if (downloadController !== controller) return
+            const { percent, message } = formatDownloadProgress(received, total)
+            downloadProgress.value = percent
+            downloadStatus.value = message
+          },
         },
-        // 持续收到数据时不限总时长，连接和读取停滞仍由各自超时保护。
-        totalTimeoutMs: 0,
-        onProgress(received, total) {
-          if (downloadController !== controller) return
-          const percent = total ? Math.min(100, Math.round((received / total) * 100)) : undefined
-          downloadProgress.value = percent
-          downloadStatus.value =
-            percent !== undefined
-              ? '正在下载 ' + percent + '%'
-              : '已接收 ' + (received / 1024 / 1024).toFixed(1) + ' MB'
-        },
-      })
+        'video',
+        sources?.maxBufferBytes ?? effectiveVideoBufferBytes(),
+      )
       if (downloadController !== controller) return
       videoPrepared.prepare(blob, filename)
       bufferBudget.retain(videoOwner, blob.size)
@@ -278,7 +286,7 @@ export function useMediaDownloads(
     }
   }
 
-  function cancelVideoDownload() {
+  function resetVideoDownload() {
     stopNativeDownloads()
     downloadNeedsReparse.value = false
     downloadController?.abort()
@@ -289,6 +297,12 @@ export function useMediaDownloads(
     bufferBudget.retain(videoOwner, 0)
     videoDownloading.value = false
     downloadProgress.value = undefined
+    downloadState.value = 'receiving'
+    downloadStatus.value = ''
+  }
+
+  function cancelVideoDownload() {
+    resetVideoDownload()
     downloadState.value = 'cancelled'
     downloadStatus.value = '已取消下载'
   }
@@ -339,12 +353,10 @@ export function useMediaDownloads(
     )
   }
 
-  window.addEventListener?.('pagehide', stopNativeDownloads)
-  window.addEventListener?.('pagehide', cancelVideoDownload)
+  window.addEventListener?.('pagehide', resetVideoDownload)
   onScopeDispose(() => {
-    window.removeEventListener?.('pagehide', stopNativeDownloads)
-    window.removeEventListener?.('pagehide', cancelVideoDownload)
-    cancelVideoDownload()
+    window.removeEventListener?.('pagehide', resetVideoDownload)
+    resetVideoDownload()
   })
   return {
     bufferBusy: bufferBudget.busy,
@@ -362,6 +374,7 @@ export function useMediaDownloads(
     handleSwitchVideoLink,
     handleCopyVideoUrl,
     handleDownloadVideo,
+    resetVideoDownload,
     cancelVideoDownload,
     handleOpenVideoLink,
     handleProxyDownloadVideo,

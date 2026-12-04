@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 
 const props = defineProps<{ text: string }>()
+const titleId = useId()
 const heading = ref<HTMLHeadingElement>()
 const expanded = ref(false)
 const canExpand = ref(false)
@@ -40,13 +41,13 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="work-title">
-    <h2 id="work-title" ref="heading" :class="{ 'title-clamped': !expanded }">{{ text }}</h2>
+    <h2 :id="titleId" ref="heading" :class="{ 'title-clamped': !expanded }">{{ text }}</h2>
     <button
       v-if="canExpand"
       type="button"
       class="text-button title-toggle"
       :aria-expanded="expanded"
-      aria-controls="work-title"
+      :aria-controls="titleId"
       @click="toggle"
     >
       {{ expanded ? '收起' : '展开' }}

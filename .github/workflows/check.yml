@@ -8,69 +8,116 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
+    timeout-minutes: 20
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: [22, 24]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - run: npm run check
+      - id: format
+        run: npm run format:check
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
       - name: Verify frontend version artifact
         run: |
           node -e "const v=require('./frontend/dist/version.json'); if(!/^[a-f0-9]{40}$/i.test(v.commit)||!Number.isFinite(Date.parse(v.builtAt))) process.exit(1)"
       - name: Verify standalone Node version artifact
         run: |
           node -e "const v=require('./server/dist/version.json'); if(v.runtime!=='node'||!/^[a-f0-9]{40}$/i.test(v.tag)||!/^[a-f0-9-]{36}$/i.test(v.id)||!Number.isFinite(Date.parse(v.timestamp))) process.exit(1)"
-      - name: Show formatting diff on failure
-        if: failure()
+      - name: Show formatting diff on format failure
+        if: failure() && steps.format.outcome == 'failure'
         run: |
           npm run format
           git diff --exit-code
 
   nginx:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run build
-      - name: Validate monitoring service and timer
+      - name: Validate systemd service and timer units
         run: |
           # The VPS template uses the system Node path; hosted runners may only provide a tool-cache path.
           if [ ! -e /usr/bin/node ]; then sudo ln -s "$(command -v node)" /usr/bin/node; fi
           systemd-analyze verify deploy/video-parser-monitor.service deploy/video-parser-monitor.timer
+          tmp_unit="$(mktemp -d)"
+          trap 'rm -rf "$tmp_unit"' EXIT
+          sed -e 's/^User=.*/User=nobody/' -e 's/^Group=.*/Group=nogroup/' \
+            -e 's|^WorkingDirectory=.*|WorkingDirectory=/tmp|' \
+            -e 's|^EnvironmentFile=.*||' -e 's|^ReadOnlyPaths=.*||' \
+            -e 's|^ExecStart=.*|ExecStart=/usr/bin/node -e ""|' \
+            deploy/video-parser.service > "$tmp_unit/video-parser.service"
+          systemd-analyze verify "$tmp_unit/video-parser.service"
       - name: Verify monitoring with a private config and real systemd
         run: sudo "$(command -v node)" scripts/check-monitoring-systemd.mjs
       - name: Install Linux integration tools
         run: sudo apt-get update && sudo apt-get install -y nginx openssl
       - name: Exercise the deployment template with real Nginx and Node
         run: npm run check:nginx
+      - name: Validate frontend-only Nginx template syntax
+        run: |
+          tmp_ng="$(mktemp -d)"
+          trap 'rm -rf "$tmp_ng"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp_ng/key.pem" -out "$tmp_ng/cert.pem" -days 1 -subj "/CN=video.example.com" >/dev/null 2>&1
+          sed -e "s|/etc/letsencrypt/live/video.example.com/fullchain.pem|$tmp_ng/cert.pem|g" \
+            -e "s|/etc/letsencrypt/live/video.example.com/privkey.pem|$tmp_ng/key.pem|g" \
+            deploy/frontend-nginx.conf > "$tmp_ng/site.conf"
+          printf 'events {}\nhttp { include %s/site.conf; }\n' "$tmp_ng" > "$tmp_ng/nginx.conf"
+          nginx -t -c "$tmp_ng/nginx.conf" -p "$tmp_ng"
 
   browser:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:browser
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: browser-failure-traces
           path: test-results/
           retention-days: 7
+
+  audit:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+      - run: npm audit --audit-level=high

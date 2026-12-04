@@ -1,6 +1,7 @@
 import { AppError } from '../errors/app-error'
-import { validateFullMediaRange, validatePartialMediaRange } from '../../../shared/media-response'
+import { validateProxyMediaRange } from '../../../shared/media-response'
 import { errorCode, type Diagnostics } from '../utils/diagnostics'
+import { MOBILE_USER_AGENT, validateAllowedHostUrl } from '../utils/url'
 
 const MEDIA_HOST_SUFFIXES = [
   'douyinvod.com',
@@ -20,11 +21,29 @@ const MEDIA_HOST_SUFFIXES = [
   'ibytedtos.com',
   'pstatp.com',
   'bytegecko.com',
-]
+] as const
 
-// 仅限制响应头等待和单次读取停滞，不限制持续传输的大文件总时长。
+// 仅限制响应头等待、单次读取停滞与单文件字节上限，不限制持续传输的大文件总时长。
 const RESPONSE_TIMEOUT_MS = 15000
 const READ_TIMEOUT_MS = 30000
+export const MAX_PROXY_MEDIA_BYTES = 1024 * 1024 * 1024
+
+function normalizeRangeHeader(range: string | null): string | null {
+  if (!range) return null
+  const trimmed = range.trim()
+  if (!trimmed || trimmed.length > 64) return null
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(trimmed)
+  if (!match || (!match[1] && !match[2])) return null
+  if (match[1] && match[2]) {
+    const start = Number(match[1])
+    const end = Number(match[2])
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) return null
+  } else {
+    const bound = Number(match[1] || match[2])
+    if (!Number.isSafeInteger(bound)) return null
+  }
+  return `bytes=${match[1]}-${match[2]}`
+}
 
 export async function fetchMedia(
   initialUrl: URL,
@@ -33,6 +52,7 @@ export async function fetchMedia(
   trace?: Diagnostics,
 ): Promise<Response> {
   const started = Date.now()
+  const validRange = normalizeRangeHeader(range)
   const controller = new AbortController()
   const cancel = () => controller.abort(new AppError('DOWNLOAD_CANCELLED', '下载已取消', 499))
   if (clientSignal.aborted) cancel()
@@ -52,14 +72,13 @@ export async function fetchMedia(
       controller.signal.throwIfAborted()
       validateMediaUrl(current)
       const headers: Record<string, string> = {
-        'User-Agent':
-          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+        'User-Agent': MOBILE_USER_AGENT,
         Referer: 'https://www.douyin.com/',
         Accept: '*/*',
         // Node fetch may decode compressed bodies while keeping the encoded length/range.
         'Accept-Encoding': 'identity',
       }
-      if (range) headers.Range = range
+      if (validRange) headers.Range = validRange
       upstream = await fetch(current.toString(), {
         headers,
         redirect: 'manual',
@@ -69,9 +88,13 @@ export async function fetchMedia(
       if (![301, 302, 303, 307, 308].includes(upstream.status)) break
       const location = upstream.headers.get('Location')
       if (!location) throw new AppError('DOWNLOAD_FAILED', '媒体重定向缺少地址', 502)
-      await upstream.body?.cancel()
+      void upstream.body?.cancel().catch(() => {})
       upstream = undefined
-      current = new URL(location, current)
+      try {
+        current = new URL(location, current)
+      } catch {
+        throw new AppError('DOWNLOAD_FAILED', '媒体重定向地址格式无效', 502)
+      }
     }
     if (!upstream) throw new AppError('DOWNLOAD_FAILED', '媒体资源重定向次数过多', 502)
     const encoding = upstream.headers.get('Content-Encoding')?.trim().toLowerCase()
@@ -100,20 +123,20 @@ export async function fetchMedia(
     }
 
     const contentType = upstream.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
-    // 缺失类型和通用二进制仍可流式透传，明确的网页/JSON 等错误内容不能作为媒体保存。
+    // 缺失类型和通用二进制仍可流式透传，明确拒绝可执行矢量图及非媒体网页/JSON。
     if (
       contentType &&
-      !/^(video|image|audio)\//.test(contentType) &&
-      contentType !== 'application/octet-stream'
+      (contentType === 'image/svg+xml' ||
+        (!/^(video|image|audio)\//.test(contentType) && contentType !== 'application/octet-stream'))
     ) {
       throw new AppError('MEDIA_UNAVAILABLE', '上游返回的内容不是媒体文件', 422)
     }
     if (!upstream.body || /^0+$/.test(upstream.headers.get('Content-Length')?.trim() ?? ''))
       throw new AppError('DOWNLOAD_FAILED', '媒体响应为空', 502)
-    const mediaRange = range
-      ? validatePartialMediaRange(upstream)
-      : validateFullMediaRange(upstream)
+    const mediaRange = validateProxyMediaRange(upstream, Boolean(validRange))
     if (!mediaRange.valid) throw new AppError('DOWNLOAD_FAILED', '媒体响应不完整', 502)
+    if (mediaRange.length !== undefined && mediaRange.length > MAX_PROXY_MEDIA_BYTES)
+      throw new AppError('DOWNLOAD_FAILED', '媒体文件超过代理下载大小上限', 413)
     clearTimeout(timer)
     const body = guardMediaStream(
       upstream.body,
@@ -124,7 +147,7 @@ export async function fetchMedia(
         trace?.emit('download_transfer', {
           outcome,
           bytes,
-          rangeRequest: !!range,
+          rangeRequest: !!validRange,
           durationMs: Math.max(0, Date.now() - started),
           ...(error === undefined ? {} : { code: errorCode(error) }),
         }),
@@ -209,6 +232,8 @@ function guardMediaStream(
           report('success')
         } else {
           received += value.byteLength
+          if (received > MAX_PROXY_MEDIA_BYTES)
+            throw new AppError('DOWNLOAD_FAILED', '媒体文件超过代理下载大小上限', 413)
           if (expectedLength !== undefined && received > expectedLength)
             throw new AppError('DOWNLOAD_FAILED', '媒体响应超出声明范围', 502)
           controller.enqueue(value)
@@ -233,20 +258,9 @@ function guardMediaStream(
 }
 
 function validateMediaUrl(url: URL): void {
-  if (url.protocol !== 'https:') {
-    throw new AppError('INVALID_URL', '仅支持 HTTPS 媒体地址')
-  }
-
-  if (url.username || url.password || (url.port && url.port !== '443')) {
-    throw new AppError('INVALID_URL', '链接不能包含登录信息或自定义端口')
-  }
-
-  const hostname = url.hostname.toLowerCase()
-  const allowed = MEDIA_HOST_SUFFIXES.some(
-    (suffix) => hostname === suffix || hostname.endsWith('.' + suffix),
-  )
-
-  if (!allowed) {
-    throw new AppError('INVALID_URL', '该媒体地址不在允许的下载域名中')
-  }
+  validateAllowedHostUrl(url, MEDIA_HOST_SUFFIXES, {
+    protocolMessage: '仅支持 HTTPS 媒体地址',
+    disallowedCode: 'INVALID_URL',
+    disallowedMessage: '该媒体地址不在允许的下载域名中',
+  })
 }

@@ -38,14 +38,8 @@ export function useVideoPage() {
     computed(() => (loading.value ? null : video.value)),
     showNotice,
   )
-  const {
-    stopBatchDownload,
-    cancelVideoDownload,
-    downloadStatus,
-    coverDownload,
-    musicDownload,
-    imageDownload,
-  } = downloads
+  const { stopBatchDownload, resetVideoDownload, coverDownload, musicDownload, imageDownload } =
+    downloads
   let parseController: AbortController | undefined
   const canSubmit = computed(() => input.value.trim().length > 0 && !loading.value)
   const canPaste = computed(() => !input.value && !loading.value && canReadClipboard())
@@ -69,9 +63,12 @@ export function useVideoPage() {
     if (!video.value || previewing.value) return ''
     if (video.value.mediaType === 'image' && video.value.imagesComplete === true) return ''
     if (video.value.imagesComplete !== false && video.value.parseStatus !== 'unverified') return ''
-    return video.value.parseReason === 'timeout'
-      ? '解析等待超时，已保留获取到的资源；资源可能不完整，可重新解析尝试补齐。'
-      : '已获取可用资源，尚无法确认图片及实况资源是否齐全；可下载已有资源或重新解析尝试补齐。'
+    if (video.value.parseReason === 'timeout') {
+      return '解析等待超时，已保留获取到的资源；资源可能不完整，可重新解析尝试补齐。'
+    }
+    return video.value.mediaType === 'image'
+      ? '已获取可用资源，尚无法确认图片及实况资源是否齐全；可下载已有资源或重新解析尝试补齐。'
+      : '已获取可用视频资源，尚无法确认是否为最佳画质；可直接下载或重新解析尝试更新。'
   })
   const imageQualityNotice = computed(() =>
     !previewing.value &&
@@ -89,11 +86,10 @@ export function useVideoPage() {
     resetProblemInfo()
     const started = performance.now()
     stopBatchDownload()
-    cancelVideoDownload()
+    resetVideoDownload()
     coverDownload.reset()
     musicDownload.reset()
     imageDownload.reset()
-    downloadStatus.value = ''
     const controller = new AbortController()
     parseController = controller
     const timeout = window.setTimeout(() => {
@@ -127,7 +123,9 @@ export function useVideoPage() {
       previewing.value = false
       errorMessage.value = controller.signal.aborted
         ? controller.signal.reason?.name === 'TimeoutError'
-          ? '解析超时，请重试'
+          ? error instanceof ParseError
+            ? error.message
+            : '解析超时，请重试'
           : ''
         : error instanceof Error
           ? error.message
@@ -169,11 +167,10 @@ export function useVideoPage() {
     parseController = undefined
     loading.value = false
     stopBatchDownload()
-    cancelVideoDownload()
+    resetVideoDownload()
     coverDownload.reset()
     musicDownload.reset()
     imageDownload.reset()
-    downloadStatus.value = ''
     input.value = ''
     video.value = null
     previewing.value = false

@@ -58,6 +58,7 @@ test('server configuration has safe defaults and rejects ambiguous environment v
     port: 8787,
     trustProxy: 'none',
     maxConcurrentParses: 8,
+    maxParsesPerIp: 2,
     maxConcurrentDownloads: 16,
     maxDownloadsPerIp: 4,
     shutdownTimeoutMs: 15000,
@@ -68,6 +69,7 @@ test('server configuration has safe defaults and rejects ambiguous environment v
       PORT: '3000',
       TRUST_PROXY: 'loopback',
       MAX_CONCURRENT_PARSES: '2',
+      MAX_PARSES_PER_IP: '4',
       MAX_CONCURRENT_DOWNLOADS: '5',
       MAX_DOWNLOADS_PER_IP: '3',
       SHUTDOWN_TIMEOUT_MS: '100',
@@ -77,6 +79,7 @@ test('server configuration has safe defaults and rejects ambiguous environment v
     port: 3000,
     trustProxy: 'loopback',
     maxConcurrentParses: 2,
+    maxParsesPerIp: 4,
     maxConcurrentDownloads: 5,
     maxDownloadsPerIp: 3,
     shutdownTimeoutMs: 100,
@@ -94,6 +97,8 @@ test('server configuration has safe defaults and rejects ambiguous environment v
     { TRUST_PROXY: 'true' },
     { TRUST_PROXY: '' },
     { MAX_CONCURRENT_PARSES: '0' },
+    { MAX_PARSES_PER_IP: '0' },
+    { MAX_PARSES_PER_IP: '-1' },
     { MAX_CONCURRENT_DOWNLOADS: '1.5' },
     { MAX_DOWNLOADS_PER_IP: '-1' },
     { SHUTDOWN_TIMEOUT_MS: '2147483648' },
@@ -123,6 +128,16 @@ test('client identity trusts only loopback peers with explicit opt-in and normal
   expect(clientIdentity('203.0.113.1', spoofed, 'loopback')).toBe('203.0.113.1')
   expect(clientIdentity('::ffff:127.0.0.1', spoofed, 'loopback')).toBe('192.0.2.1')
   expect(clientIdentity('::1', new Headers(), 'loopback')).toBe('::1')
+  expect(
+    clientIdentity('127.0.0.1', new Headers({ 'x-real-ip': '2001:db8:1:2::1' }), 'loopback'),
+  ).toBe('2001:db8:1:2::/64')
+  expect(
+    clientIdentity(
+      '127.0.0.1',
+      new Headers({ 'x-real-ip': '2001:0db8:0001:0002:ffff::9' }),
+      'loopback',
+    ),
+  ).toBe('2001:db8:1:2::/64')
   for (const bad of ['', 'bad', '192.0.2.1, 192.0.2.2'])
     expect(() =>
       clientIdentity('127.0.0.1', new Headers({ 'x-real-ip': bad }), 'loopback'),
@@ -165,6 +180,31 @@ test('default limiter uses a monotonic clock and stays available when Date.now s
     expect(await limiter.limit('parse', '192.0.2.10')).toEqual({ status: 'allowed' })
   } finally {
     spy.mockRestore()
+    limiter.close()
+  }
+})
+
+test('limiter reserves capacity across operations and preserves expiration ordering on window reset', async () => {
+  const { createRateLimiter } = await limiterModule()
+  let now = 0
+  const limiter = createRateLimiter({ now: () => now, maxKeys: 4 })
+  try {
+    expect(await limiter.limit('parse', 'a')).toEqual({ status: 'allowed' })
+    expect(await limiter.limit('parse', 'b')).toEqual({ status: 'allowed' })
+    expect(await limiter.limit('parse', 'c')).toEqual({ status: 'allowed' })
+    // 75% per-operation cap leaves headroom for download keys.
+    expect(await limiter.limit('parse', 'd')).toEqual({ status: 'unavailable' })
+    expect(await limiter.limit('download', 'a')).toEqual({ status: 'allowed' })
+
+    now = 30_000
+    expect(await limiter.limit('download', 'b')).toEqual({ status: 'unavailable' })
+    now = 60_000
+    // 'a' resets after expiry and must be re-inserted at the tail so cleanup sweeps 'b'/'c'/download:a
+    // instead of stopping early at 'a'.
+    expect(await limiter.limit('parse', 'a')).toEqual({ status: 'allowed' })
+    expect(await limiter.limit('parse', 'd')).toEqual({ status: 'allowed' })
+    expect(limiter.size).toBe(2)
+  } finally {
     limiter.close()
   }
 })

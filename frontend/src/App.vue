@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { isSafeHttpUrl } from '../../shared/video-contract'
-import type { VideoInfo } from './types/video'
 import { formatDuration } from './utils/duration'
 import { formatFileSize, imageSaveSummary, presentTitle } from './utils/presentation'
+import { platformName } from './utils/platform'
 import { useVideoPage } from './composables/useVideoPage'
 import AppIcon from './components/AppIcon.vue'
+import EmptyState from './components/EmptyState.vue'
 import ImageGallery from './components/ImageGallery.vue'
-import WorkTitle from './components/WorkTitle.vue'
 import MobileDownloadBar from './components/MobileDownloadBar.vue'
-import DownloadTask from './components/DownloadTask.vue'
-import MediaDownloadStatus from './components/MediaDownloadStatus.vue'
+import ShareLinkForm from './components/ShareLinkForm.vue'
+import TransferPanel from './components/TransferPanel.vue'
+import VideoPreview from './components/VideoPreview.vue'
+import WorkTitle from './components/WorkTitle.vue'
+
 const {
   input,
   loading,
@@ -82,23 +85,24 @@ const {
 
 const selectedIndex = ref(0)
 const saveMode = ref<'motion' | 'stills'>('motion')
-const inputElement = ref<HTMLTextAreaElement>()
 const editingInput = ref(false)
+const formComponent = ref<InstanceType<typeof ShareLinkForm>>()
 const saveOptionsElement = ref<HTMLElement>()
 const primarySaveElement = ref<HTMLElement>()
-const transferElement = ref<HTMLElement>()
-const coverFailed = ref(false)
+const transferComponent = ref<InstanceType<typeof TransferPanel>>()
+
 const title = computed(() => presentTitle(video.value?.title ?? ''))
+const videoDurationText = computed(() => formatDuration(video.value?.duration))
 const videoSizeText = computed(() => formatFileSize(video.value?.videoSize))
 const videoMetaSummary = computed(() =>
-  [formatDuration(video.value?.duration), videoSizeText.value].filter(Boolean).join(' · '),
+  [videoDurationText.value, videoSizeText.value].filter(Boolean).join(' · '),
 )
 const safeSourceUrl = computed(() => {
   const url = video.value?.sourceUrl
   return url && isSafeHttpUrl(url) ? url : undefined
 })
 
-const imageSaveDisabled = computed(
+const saveControlsDisabled = computed(
   () => loading.value || bufferBusy.value || batchDownloading.value || pendingBatch.value,
 )
 const saveCount = computed(() =>
@@ -134,7 +138,7 @@ const mobileAction = computed(() => {
   if (video.value?.mediaType === 'image')
     return {
       label: saveLabel.value,
-      disabled: disabled || imageSaveDisabled.value || !saveCount.value,
+      disabled: disabled || saveControlsDisabled.value || !saveCount.value,
       run: saveAll,
     }
   return {
@@ -163,24 +167,18 @@ const mobileSummary = computed(() => {
   if (batchFailed.value) return '打包未完成，请查看下载任务'
   return video.value?.mediaType === 'image'
     ? saveSummary.value || '暂无可下载资源'
-    : ['视频', formatDuration(video.value?.duration), videoSizeText.value]
-        .filter(Boolean)
-        .join(' · ')
+    : ['视频', videoDurationText.value, videoSizeText.value].filter(Boolean).join(' · ')
 })
+
 function showDownloadDetails() {
-  const target =
-    mobileShowsTask.value && transferElement.value
-      ? transferElement.value
-      : saveOptionsElement.value
-  target?.scrollIntoView({ block: 'start' })
-  target?.focus({ preventScroll: true })
+  if (mobileShowsTask.value && transferComponent.value?.visible) {
+    transferComponent.value.scrollIntoFocus()
+    return
+  }
+  saveOptionsElement.value?.scrollIntoView({ block: 'start' })
+  saveOptionsElement.value?.focus({ preventScroll: true })
 }
-watch(
-  () => video.value?.cover,
-  () => {
-    coverFailed.value = false
-  },
-)
+
 watch(
   () => video.value?.videoId,
   () => {
@@ -194,39 +192,13 @@ watch(
     selectedIndex.value = Math.max(0, Math.min(selectedIndex.value, length - 1))
   },
 )
-function resizeInput() {
-  const element = inputElement.value
-  if (!element) return
-  element.style.height = 'auto'
-  element.style.height = Math.min(126, element.scrollHeight) + 'px'
-}
-watch(input, async () => {
-  await nextTick()
-  resizeInput()
-})
-onMounted(() => window.addEventListener('resize', resizeInput))
-onBeforeUnmount(() => window.removeEventListener('resize', resizeInput))
-function submitOnEnter(event: KeyboardEvent) {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
-  event.preventDefault()
-  void handleParse()
-}
+
 async function onPaste() {
   const started = await handlePaste()
-  if (started === false) inputElement.value?.focus()
+  if (started === false) formComponent.value?.focusInput()
 }
 function saveAll() {
   return saveMode.value === 'motion' ? handleDownloadAllPreferred() : handleDownloadAllOriginals()
-}
-function platformName(platform: VideoInfo['platform']) {
-  const names: Record<VideoInfo['platform'], string> = {
-    douyin: '抖音',
-    kuaishou: '快手',
-    xiaohongshu: '小红书',
-    tiktok: 'TikTok',
-    unknown: '未知平台',
-  }
-  return names[platform]
 }
 </script>
 
@@ -235,9 +207,11 @@ function platformName(platform: VideoInfo['platform']) {
     class="page-shell"
     :class="{ 'has-download-bar': video && !editingInput, 'has-result': !!video }"
   >
-    <Transition name="toast">
-      <div v-if="notice" class="toast-message" role="status">{{ notice }}</div>
-    </Transition>
+    <div class="toast-region" role="status" aria-live="polite">
+      <Transition name="toast">
+        <div v-if="notice" class="toast-message">{{ notice }}</div>
+      </Transition>
+    </div>
 
     <header class="hero">
       <div>
@@ -247,61 +221,21 @@ function platformName(platform: VideoInfo['platform']) {
       <span class="platform-support"><span />当前支持抖音</span>
     </header>
 
-    <form class="parser-form" :aria-busy="loading" @submit.prevent="handleParse">
-      <label class="sr-only" for="share-link">分享链接或分享文案</label>
-      <div class="input-row">
-        <AppIcon name="link" />
-        <textarea
-          id="share-link"
-          ref="inputElement"
-          v-model="input"
-          rows="1"
-          placeholder="粘贴抖音分享链接或文案"
-          :disabled="loading"
-          @focus="editingInput = true"
-          @blur="editingInput = false"
-          @keydown="submitOnEnter"
-        />
-        <div class="input-actions">
-          <button
-            v-if="input && !loading"
-            type="button"
-            class="clear-input icon-button"
-            aria-label="清空链接与解析结果"
-            @click="handleClear"
-          >
-            <AppIcon name="close" />
-          </button>
-          <button
-            v-else-if="canPaste && !loading"
-            type="button"
-            class="paste-input"
-            aria-label="粘贴剪贴板中的分享链接"
-            :disabled="pasting"
-            @click="onPaste"
-          >
-            <span v-if="pasting" class="button-spinner" aria-hidden="true" />
-            <AppIcon v-else name="clipboard" />
-            <span>粘贴</span>
-          </button>
-          <button class="parse-button" type="submit" :disabled="!canSubmit">
-            <span v-if="loading" class="button-spinner" aria-hidden="true" /><span>{{
-              loading ? '正在解析' : '解析链接'
-            }}</span
-            ><AppIcon v-if="!loading" name="arrow" />
-          </button>
-        </div>
-      </div>
-      <div v-if="loading" class="parse-progress" role="status">
-        <span>{{
-          previewing ? '已找到作品，正在检查资源与画质…' : '正在寻找这份作品，请稍候…'
-        }}</span
-        ><button type="button" class="text-button" @click="cancelParse">取消解析</button>
-      </div>
-      <p v-else-if="!video && !errorMessage" class="input-hint">
-        支持完整分享文案，按 Enter 解析，Shift + Enter 换行。
-      </p>
-    </form>
+    <ShareLinkForm
+      ref="formComponent"
+      v-model="input"
+      :loading="loading"
+      :pasting="pasting"
+      :can-paste="canPaste"
+      :can-submit="canSubmit"
+      :previewing="previewing"
+      :show-hint="!video && !errorMessage"
+      @submit="handleParse"
+      @clear="handleClear"
+      @paste="onPaste"
+      @cancel="cancelParse"
+      @editing-change="editingInput = $event"
+    />
 
     <section v-if="errorMessage" class="message-card error-card" role="alert">
       <strong>暂时没能解析这份作品</strong><span>{{ errorMessage }}</span>
@@ -335,34 +269,17 @@ function platformName(platform: VideoInfo['platform']) {
         v-model:selected-index="selectedIndex"
         :images="video.images"
         :title="title.text"
-        :download-disabled="imageSaveDisabled"
+        :download-disabled="saveControlsDisabled"
         @save="handleDownloadImage"
         @save-live="handleDownloadLivePhoto"
       />
-      <section v-else class="video-gallery" aria-label="视频封面">
-        <div class="gallery-toolbar">
-          <span class="gallery-counter">01 <span>/ VIDEO</span></span
-          ><span class="gallery-caption">视频封面</span>
-        </div>
-        <div class="video-mat">
-          <img
-            v-if="video.cover && !coverFailed"
-            :src="video.cover"
-            :alt="title.text"
-            class="video-cover"
-            decoding="async"
-            fetchpriority="high"
-            @error="coverFailed = true"
-          />
-          <div v-else class="media-placeholder">
-            <AppIcon name="film" /><span>暂无封面，可直接下载视频</span>
-          </div>
-        </div>
-        <div class="image-caption">
-          <span>{{ platformName(video.platform) }} · {{ mediaLabel }}</span
-          ><span v-if="videoMetaSummary">{{ videoMetaSummary }}</span>
-        </div>
-      </section>
+      <VideoPreview
+        v-else
+        :video="video"
+        :title="title.text"
+        :media-label="mediaLabel"
+        :meta-summary="videoMetaSummary"
+      />
 
       <section class="work-details" aria-label="作品信息与保存选项">
         <div class="result-status" role="status">
@@ -383,7 +300,7 @@ function platformName(platform: VideoInfo['platform']) {
         </div>
         <div v-if="video.mediaType !== 'image'" class="work-meta">
           <span><AppIcon name="film" />{{ platformName(video.platform) }}视频</span>
-          <span v-if="formatDuration(video.duration)">{{ formatDuration(video.duration) }}</span>
+          <span v-if="videoDurationText">{{ videoDurationText }}</span>
           <span v-if="videoSizeText">{{ videoSizeText }}</span>
         </div>
         <p v-if="previewing" class="download-tip">画质与资源检查完成后即可下载。</p>
@@ -397,11 +314,16 @@ function platformName(platform: VideoInfo['platform']) {
           <span class="section-label">{{
             (video.images?.length ?? 0) > 1 ? '整组保存' : '保存格式'
           }}</span>
-          <div v-if="livePhotoCount > 0" class="format-switch" aria-label="整组下载内容">
+          <div
+            v-if="livePhotoCount > 0"
+            class="format-switch"
+            role="group"
+            aria-label="整组下载内容"
+          >
             <button
               type="button"
               :aria-pressed="saveMode === 'motion'"
-              :disabled="imageSaveDisabled"
+              :disabled="saveControlsDisabled"
               @click="saveMode = 'motion'"
             >
               <AppIcon name="live" />保留动态
@@ -409,7 +331,7 @@ function platformName(platform: VideoInfo['platform']) {
             <button
               type="button"
               :aria-pressed="saveMode === 'stills'"
-              :disabled="imageSaveDisabled || !originalDownloadCount"
+              :disabled="saveControlsDisabled || !originalDownloadCount"
               @click="saveMode = 'stills'"
             >
               <AppIcon name="image" />仅存原图
@@ -421,7 +343,7 @@ function platformName(platform: VideoInfo['platform']) {
             ref="primarySaveElement"
             class="download-button"
             type="button"
-            :disabled="imageSaveDisabled"
+            :disabled="saveControlsDisabled"
             @click="saveAll"
           >
             <span>{{ saveLabel }}</span
@@ -458,7 +380,7 @@ function platformName(platform: VideoInfo['platform']) {
               v-if="video.cover"
               class="text-button"
               type="button"
-              :disabled="imageSaveDisabled"
+              :disabled="saveControlsDisabled"
               @click="coverDownload.start"
             >
               <AppIcon name="image" />{{ coverDownload.downloading ? '正在下载封面…' : '下载封面' }}
@@ -509,188 +431,48 @@ function platformName(platform: VideoInfo['platform']) {
           </details>
         </div>
 
-        <section
-          v-if="
-            downloadStatus ||
-            coverDownload.status ||
-            imageDownload.status ||
-            musicDownload.status ||
-            batchProgress ||
-            batchItems.length ||
-            batchPart ||
-            canSaveBatchAgain ||
-            batchCanContinue
-          "
-          class="transfer-panel"
-          ref="transferElement"
-          tabindex="-1"
-          aria-label="下载任务"
-        >
-          <MediaDownloadStatus
-            label="封面"
-            :download="coverDownload"
-            :actions-disabled="loading || pendingBatch"
-            :can-reparse="canSubmit"
-            @reparse="handleParse"
-          />
-          <MediaDownloadStatus
-            :label="imageDownloadName"
-            :download="imageDownload"
-            :actions-disabled="loading || pendingBatch"
-            :can-reparse="canSubmit"
-            @reparse="handleParse"
-          />
-          <MediaDownloadStatus
-            label="背景音乐"
-            :download="musicDownload"
-            :actions-disabled="loading || pendingBatch"
-            :can-reparse="canSubmit"
-            @reparse="handleParse"
-          />
-          <DownloadTask
-            v-if="
-              batchProgress ||
-              batchItems.length ||
-              batchPart ||
-              canSaveBatchAgain ||
-              batchCanContinue
-            "
-            :heading="
-              batchDownloading
-                ? '正在准备打包文件'
-                : batchPart
-                  ? '这一包已准备好'
-                  : batchCanContinue
-                    ? '可以继续准备下一包'
-                    : batchFailed
-                      ? '打包未完成'
-                      : '打包下载进度'
-            "
-            :message="batchProgress"
-            :busy="batchDownloading"
-            :progress="batchProgressPercent"
-            :state="batchFailed ? 'failed' : undefined"
-          >
-            <template #actions>
-              <button
-                v-if="batchPart"
-                class="task-primary"
-                type="button"
-                :disabled="loading || bufferBusy"
-                @click="saveBatchPart"
-              >
-                保存第 {{ batchPart.number }} 包（{{ batchPart.count }} 项，{{
-                  (batchPart.size / 1024 / 1024).toFixed(1)
-                }}
-                MB）
-              </button>
-              <button
-                v-if="canSaveBatchAgain && !batchPart"
-                class="text-button"
-                type="button"
-                :disabled="loading || bufferBusy"
-                @click="saveBatchAgain"
-              >
-                再次保存 ZIP
-              </button>
-              <button
-                v-if="batchCanContinue"
-                class="task-primary"
-                type="button"
-                :disabled="loading || bufferBusy"
-                @click="continueBatchDownload"
-              >
-                继续准备下一包
-              </button>
-              <button
-                v-if="batchCanRetry && !batchDownloading"
-                class="text-button"
-                type="button"
-                :disabled="loading || bufferBusy"
-                @click="retryBatchDownload"
-              >
-                重试未完成项
-              </button>
-              <button
-                v-if="(batchHasCache || batchCanContinue || batchFailed) && !batchDownloading"
-                class="text-button task-dismiss"
-                type="button"
-                @click="stopBatchDownload"
-              >
-                结束任务
-              </button>
-              <button
-                v-if="batchDownloading"
-                class="text-button task-dismiss"
-                type="button"
-                @click="stopBatchDownload"
-              >
-                取消下载
-              </button>
-            </template>
-            <details v-if="batchItems.length" class="task-details">
-              <summary>文件明细 · {{ batchItems.length }} 项</summary>
-              <ol class="task-files" aria-label="批量文件状态">
-                <li v-for="(item, index) in batchItems" :key="item.filename">
-                  第 {{ index + 1 }} 项：{{ item.message }}
-                </li>
-              </ol>
-            </details>
-          </DownloadTask>
-          <DownloadTask
-            v-if="downloadStatus"
-            :heading="
-              downloadState === 'handed-off'
-                ? downloadLabel + '已交给浏览器保存'
-                : downloadState === 'fallback'
-                  ? '已发起' + downloadLabel + '下载'
-                  : downloadState === 'failed'
-                    ? downloadLabel + '下载失败'
-                    : downloadState === 'cancelled'
-                      ? downloadLabel + '下载已取消'
-                      : '正在下载' + downloadLabel
-            "
-            :message="downloadStatus"
-            :state="downloadState"
-            :busy="videoDownloading"
-            :progress="downloadProgress"
-          >
-            <template #actions>
-              <button
-                v-if="canSaveVideoAgain"
-                class="text-button"
-                type="button"
-                :disabled="loading || bufferBusy"
-                @click="saveVideoAgain"
-              >
-                再次保存{{ downloadLabel }}
-              </button>
-              <button
-                v-if="downloadNeedsReparse"
-                class="text-button"
-                type="button"
-                :disabled="!canSubmit"
-                @click="handleParse"
-              >
-                重新解析
-              </button>
-              <button
-                v-if="videoDownloading"
-                class="text-button task-dismiss"
-                type="button"
-                @click="cancelVideoDownload"
-              >
-                取消下载
-              </button>
-            </template>
-          </DownloadTask>
-        </section>
+        <TransferPanel
+          ref="transferComponent"
+          :loading="loading"
+          :buffer-busy="bufferBusy"
+          :can-submit="canSubmit"
+          :pending-batch="pendingBatch"
+          :cover-download="coverDownload"
+          :image-download="imageDownload"
+          :image-download-name="imageDownloadName"
+          :music-download="musicDownload"
+          :batch-downloading="batchDownloading"
+          :batch-progress="batchProgress"
+          :batch-progress-percent="batchProgressPercent"
+          :batch-items="batchItems"
+          :batch-can-retry="batchCanRetry"
+          :batch-failed="batchFailed"
+          :batch-has-cache="batchHasCache"
+          :batch-part="batchPart"
+          :batch-can-continue="batchCanContinue"
+          :can-save-batch-again="canSaveBatchAgain"
+          :video-downloading="videoDownloading"
+          :download-status="downloadStatus"
+          :download-progress="downloadProgress"
+          :download-label="downloadLabel"
+          :download-state="downloadState"
+          :download-needs-reparse="downloadNeedsReparse"
+          :can-save-video-again="canSaveVideoAgain"
+          @reparse="handleParse"
+          @save-batch-part="saveBatchPart"
+          @save-batch-again="saveBatchAgain"
+          @continue-batch="continueBatchDownload"
+          @retry-batch="retryBatchDownload"
+          @stop-batch="stopBatchDownload"
+          @save-video-again="saveVideoAgain"
+          @cancel-video="cancelVideoDownload"
+        />
 
         <button
           v-if="video.musicUrl"
           class="music-download"
           type="button"
-          :disabled="imageSaveDisabled || musicDownload.downloading"
+          :disabled="saveControlsDisabled || musicDownload.downloading"
           @click="musicDownload.start"
         >
           <span class="music-icon"><AppIcon name="music" /></span
@@ -731,38 +513,7 @@ function platformName(platform: VideoInfo['platform']) {
       </section>
     </section>
 
-    <section
-      v-else-if="!errorMessage"
-      class="empty-state"
-      :class="{ 'is-loading': loading }"
-      :aria-busy="loading"
-      aria-label="支持的内容类型"
-    >
-      <div class="empty-heading">
-        <h2>{{ loading ? '正在解析链接…' : '粘贴链接，选择内容，下载保存。' }}</h2>
-        <p>
-          {{
-            loading
-              ? '解析期间可以取消，结果准备好后会显示在这里。'
-              : '支持视频、图文和实况，分享文案也可以直接粘贴。'
-          }}
-        </p>
-      </div>
-      <div class="content-types">
-        <div>
-          <AppIcon name="film" /><span>视频</span>
-          <p>视频、封面与音乐</p>
-        </div>
-        <div>
-          <AppIcon name="image" /><span>图文</span>
-          <p>单张保存，整组打包</p>
-        </div>
-        <div>
-          <AppIcon name="live" /><span>实况</span>
-          <p>原图或动态视频</p>
-        </div>
-      </div>
-    </section>
+    <EmptyState v-else-if="!errorMessage" :loading="loading" />
 
     <MobileDownloadBar
       v-if="video && !editingInput"

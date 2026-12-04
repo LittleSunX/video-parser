@@ -97,11 +97,12 @@ test.each([
         ),
       { ...limits, TRUST_PROXY: 'loopback' },
     )
+    const method = path === '/api/parse' ? 'POST' : 'GET'
     const responses = []
     try {
-      const first = await fetch(url + path, { headers: { 'x-real-ip': '192.0.2.1' } })
+      const first = await fetch(url + path, { method, headers: { 'x-real-ip': '192.0.2.1' } })
       responses.push(first)
-      const blocked = await fetch(url + path, { headers: { 'x-real-ip': '192.0.2.2' } })
+      const blocked = await fetch(url + path, { method, headers: { 'x-real-ip': '192.0.2.2' } })
       responses.push(blocked)
       expect(blocked.status).toBe(503)
       expect(blocked.headers.get('retry-after')).toBe('1')
@@ -109,7 +110,7 @@ test.each([
       expect((await blocked.json()).error.code).toBe('SERVER_BUSY')
       controllers.shift().close()
       expect(await first.text()).toBe('first\n')
-      const next = await fetch(url + path)
+      const next = await fetch(url + path, { method })
       responses.push(next)
       expect(next.status).toBe(200)
     } finally {
@@ -493,6 +494,7 @@ test('real HTTP adapter keeps native globals, shares one runtime and validates p
   expect(app.server.listening).toBe(true)
   for (let i = 0; i < 11; i++) {
     const response = await fetch(url + '/api/parse', {
+      method: 'POST',
       headers: { 'x-real-ip': `192.0.2.${i}`, 'x-forwarded-for': '198.51.100.1' },
     })
     expect(await response.json()).toEqual({
@@ -502,4 +504,50 @@ test('real HTTP adapter keeps native globals, shares one runtime and validates p
   }
   expect(new Set(runtimes).size).toBe(1)
   expect({ Request, Response, fetch }).toEqual(native)
+})
+
+test('per-IP parse concurrency caps a single client and ignores non-POST probes', async () => {
+  const controllers = []
+  const { url } = await start(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            controllers.push(c)
+            c.enqueue(new Uint8Array([1]))
+          },
+        }),
+      ),
+    { MAX_PARSES_PER_IP: '1', MAX_CONCURRENT_PARSES: '2', TRUST_PROXY: 'loopback' },
+  )
+  const responses = []
+  try {
+    const first = await fetch(url + '/api/parse', {
+      method: 'POST',
+      headers: { 'x-real-ip': '192.0.2.1' },
+    })
+    responses.push(first)
+    expect(first.status).toBe(200)
+    const blocked = await fetch(url + '/api/parse', {
+      method: 'POST',
+      headers: { 'x-real-ip': '192.0.2.1' },
+    })
+    responses.push(blocked)
+    expect(blocked.status).toBe(503)
+    const other = await fetch(url + '/api/parse', {
+      method: 'POST',
+      headers: { 'x-real-ip': '192.0.2.2' },
+    })
+    responses.push(other)
+    expect(other.status).toBe(200)
+  } finally {
+    controllers.forEach((c) => {
+      try {
+        c.close()
+      } catch {
+        // Ignore already closed streams.
+      }
+    })
+    await Promise.all(responses.map((r) => r.body?.cancel()))
+  }
 })

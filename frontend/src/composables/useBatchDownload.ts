@@ -20,6 +20,7 @@ import {
 import { createPreparedDownload, PREPARED_DOWNLOAD_TTL_MS } from '../utils/prepared-download'
 import { buildImageFilename, buildLivePhotoFilename } from '../utils/download'
 import { imageDownloadTargets } from '../utils/image-download-targets'
+import { platformName } from '../utils/platform'
 
 type PartSummary = { number: number; count: number; size: number; final: boolean }
 type BatchPhase =
@@ -158,9 +159,10 @@ export function useBatchDownload({
     phase.value = { kind: 'receiving' }
     try {
       const safeId = sanitizeFilenamePart(current.videoId, 64) || 'archive'
+      const prefix = sanitizeFilenamePart(platformName(current.platform), 16) || '媒体'
       await downloadMediaArchive(
         jobs,
-        `抖音_${safeId}_${preferLive ? '动态优先' : '原图'}.zip`,
+        `${prefix}_${safeId}_${preferLive ? '动态优先' : '原图'}.zip`,
         controller.signal,
         (message) => {
           if (batchController === controller) batchProgress.value = message

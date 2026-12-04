@@ -3,6 +3,10 @@ import type { ImageAsset } from '../../types/video'
 import type { ParsedMediaResult } from './types'
 import { normalizeUrl, extractFirstUrl, toPlayableUrl } from './text'
 
+const MAX_IMAGE_SLOTS = 500
+const MAX_URL_EXTRACTION_DEPTH = 16
+const MAX_URLS_PER_SOURCE = 64
+
 // 身份信息只在解析期间使用，不暴露在 API 中。
 const identities = new WeakMap<ImageAsset, Set<string>>()
 const declaredLivePhotos = new WeakSet<ImageAsset>()
@@ -17,30 +21,58 @@ const slotsByVisibleImages = new WeakMap<ImageAsset[], ImageSlots>()
 function keys(asset: ImageAsset): Set<string> {
   return new Set([
     ...(identities.get(asset) ?? []),
-    ...(asset.url ? ['image:' + asset.url] : []),
-    ...(asset.livePhotoUrl ? ['live:' + asset.livePhotoUrl] : []),
+    ...(asset.url ? ['image:' + asset.url.replace(/^http:\/\//i, 'https://')] : []),
+    ...(asset.livePhotoUrl
+      ? ['live:' + asset.livePhotoUrl.replace(/^http:\/\//i, 'https://')]
+      : []),
   ])
 }
 
 function mergeSlots(assets: ImageAsset[]): ImageAsset[] {
-  const result: ImageAsset[] = []
+  const slots: Array<ImageAsset | undefined> = []
+  const indexByKey = new Map<string, number>()
+  const indexByRef = new Map<ImageAsset, number>()
+  let activeCount = 0
+
   for (const asset of assets) {
     const identity = keys(asset)
-    const matches = result.filter(
-      (entry) => entry === asset || [...keys(entry)].some((key) => identity.has(key)),
-    )
-    if (!matches.length) {
-      result.push(asset)
+    const matchedIndices = new Set<number>()
+    const refIndex = indexByRef.get(asset)
+    if (refIndex !== undefined && slots[refIndex] !== undefined) matchedIndices.add(refIndex)
+    for (const key of identity) {
+      const idx = indexByKey.get(key)
+      if (idx !== undefined && slots[idx] !== undefined) matchedIndices.add(idx)
+    }
+
+    if (!matchedIndices.size) {
+      if (activeCount >= MAX_IMAGE_SLOTS) continue
+      const pos = slots.length
+      slots.push(asset)
+      activeCount++
+      indexByRef.set(asset, pos)
+      for (const key of identity) indexByKey.set(key, pos)
       continue
     }
-    const existing = matches[0]
-    if (matches.length === 1 && existing === asset) continue
+
+    const ordered = [...matchedIndices].sort((a, b) => a - b)
+    const primaryPos = ordered[0]!
+    const existing = slots[primaryPos]!
+    if (ordered.length === 1 && existing === asset) continue
+
+    const matches = ordered.map((pos) => slots[pos]!)
     const expectsLivePhoto =
       declaredLivePhotos.has(asset) || matches.some((entry) => declaredLivePhotos.has(entry))
     let merged = existing
     for (const incoming of [...matches.slice(1), asset]) {
+      const sameWatermark = Boolean(merged.watermarkFree) === Boolean(incoming.watermarkFree)
+      const upgradesToHttps =
+        sameWatermark &&
+        !!incoming.url &&
+        !isSafeHttpUrl(merged.url, true) &&
+        isSafeHttpUrl(incoming.url, true)
       const preferIncoming =
-        !merged.url || (!!incoming.url && !merged.watermarkFree && incoming.watermarkFree)
+        !merged.url ||
+        (!!incoming.url && ((!merged.watermarkFree && incoming.watermarkFree) || upgradesToHttps))
       const mergedLive = merged.livePhotoUrl || incoming.livePhotoUrl
       merged = {
         url: preferIncoming ? incoming.url : merged.url,
@@ -52,10 +84,21 @@ function mergeSlots(assets: ImageAsset[]): ImageAsset[] {
     for (const entry of matches) for (const key of keys(entry)) identity.add(key)
     identities.set(merged, identity)
     if (expectsLivePhoto) declaredLivePhotos.add(merged)
-    result[result.indexOf(existing)] = merged
-    for (const entry of matches.slice(1)) result.splice(result.indexOf(entry), 1)
+
+    slots[primaryPos] = merged
+    indexByRef.set(merged, primaryPos)
+    for (const pos of ordered.slice(1)) {
+      const removed = slots[pos]
+      if (removed) {
+        indexByRef.delete(removed)
+        slots[pos] = undefined
+        activeCount--
+      }
+    }
+    for (const key of identity) indexByKey.set(key, primaryPos)
   }
-  return result
+
+  return slots.filter((entry): entry is ImageAsset => entry !== undefined)
 }
 
 function visibleImages(slots: ImageSlots): ImageAsset[] {
@@ -119,9 +162,9 @@ function extractSlots(input: unknown[]): ImageSlots {
     const selected = selectBestImageUrl(object)
     const livePhotoUrl = extractLivePhotoUrl(object)
 
-    const rawImage = selected?.url ? normalizeUrl(selected.url).trim() : ''
+    const rawImage = selected?.url ? selected.url.trim() : ''
     const normalizedImage = isSafeHttpUrl(rawImage) ? rawImage : ''
-    const rawLive = livePhotoUrl ? toPlayableUrl(normalizeUrl(livePhotoUrl).trim()) : undefined
+    const rawLive = livePhotoUrl ? toPlayableUrl(livePhotoUrl.trim()) : undefined
     const normalizedLive = rawLive && isSafeHttpUrl(rawLive) ? rawLive : undefined
 
     const asset: ImageAsset = {
@@ -178,7 +221,7 @@ export function selectBestImageUrl(image: Record<string, unknown>): ImageUrlCand
     ['download_url_list', image.download_url_list, 12, false],
   ]
 
-  const candidates: ImageUrlCandidate[] = []
+  const candidates: Array<ImageUrlCandidate & { secure: boolean; formatRank: number }> = []
 
   for (const [source, value, rank, watermarkFree] of sources) {
     for (const url of extractAllUrls(value)) {
@@ -187,6 +230,8 @@ export function selectBestImageUrl(image: Record<string, unknown>): ImageUrlCand
         source,
         rank,
         watermarkFree: watermarkFree && !isWatermarkedMediaUrl(url),
+        secure: isSafeHttpUrl(url, true),
+        formatRank: imageFormatRank(url),
       })
     }
   }
@@ -194,22 +239,33 @@ export function selectBestImageUrl(image: Record<string, unknown>): ImageUrlCand
   candidates.sort((left, right) => {
     if (left.watermarkFree !== right.watermarkFree) return left.watermarkFree ? -1 : 1
     if (left.rank !== right.rank) return left.rank - right.rank
-    const secure = (url: string) => isSafeHttpUrl(url, true)
-    if (secure(left.url) !== secure(right.url)) return secure(left.url) ? -1 : 1
-    return imageFormatRank(left.url) - imageFormatRank(right.url)
+    if (left.secure !== right.secure) return left.secure ? -1 : 1
+    return left.formatRank - right.formatRank
   })
 
-  return candidates[0]
+  const best = candidates[0]
+  return best
+    ? { url: best.url, source: best.source, rank: best.rank, watermarkFree: best.watermarkFree }
+    : undefined
 }
 
-export function extractAllUrls(input: unknown): string[] {
+export function extractAllUrls(input: unknown, depth = 0): string[] {
+  if (depth > MAX_URL_EXTRACTION_DEPTH) return []
   if (typeof input === 'string') {
     const value = normalizeUrl(input).trim()
     return isSafeHttpUrl(value) ? [value] : []
   }
 
   if (Array.isArray(input)) {
-    return input.flatMap(extractAllUrls)
+    const urls: string[] = []
+    for (const item of input) {
+      if (urls.length >= MAX_URLS_PER_SOURCE) break
+      for (const url of extractAllUrls(item, depth + 1)) {
+        urls.push(url)
+        if (urls.length >= MAX_URLS_PER_SOURCE) break
+      }
+    }
+    return urls
   }
 
   if (input && typeof input === 'object') {
@@ -217,12 +273,14 @@ export function extractAllUrls(input: unknown): string[] {
     let fallback: string[] = []
     for (const key of ['url_list', 'urlList', 'url', 'src']) {
       if (key in object) {
-        const urls = extractAllUrls(object[key])
-        if (urls.some((url) => isSafeHttpUrl(url, true))) return [...fallback, ...urls]
+        const urls = extractAllUrls(object[key], depth + 1)
+        if (urls.some((url) => isSafeHttpUrl(url, true))) {
+          return [...fallback, ...urls].slice(0, MAX_URLS_PER_SOURCE)
+        }
         if (fallback.length === 0) fallback = urls
       }
     }
-    return fallback
+    return fallback.slice(0, MAX_URLS_PER_SOURCE)
   }
 
   return []
@@ -313,6 +371,6 @@ export function buildLivePhotoPlayUrl(videoId: string): string {
   return (
     'https://www.iesdouyin.com/aweme/v1/play/?video_id=' +
     encodeURIComponent(videoId) +
-    '&ratio=1080p&line=0&is_play_url=1&watermark=0&source=PackSourceEnum_PUBLISH'
+    '&ratio=1080p&line=0&is_play_url=1&source=PackSourceEnum_PUBLISH'
   )
 }

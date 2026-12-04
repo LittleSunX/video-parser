@@ -3,6 +3,7 @@ export type {
   MediaType,
   ImageAsset,
   VideoInfo,
+  ValidatedVideoInfo,
   ApiError,
   ApiResponse,
 } from '../../../shared/video'

@@ -1,5 +1,7 @@
 import type { ApiOperation, RateLimitResult } from '@video-parser/backend/runtime'
 
+const WINDOW_MS = 60_000
+
 export function createRateLimiter(
   options: {
     now?: () => number
@@ -19,6 +21,7 @@ export function createRateLimiter(
   ) {
     throw new Error('Invalid rate limiter settings')
   }
+  const perOperationMax = maxKeys >= 4 ? Math.floor(maxKeys * 0.75) : maxKeys
   let lastTime = -Infinity
   const readTime = () => {
     const time = now()
@@ -26,10 +29,18 @@ export function createRateLimiter(
     lastTime = time
     return time
   }
-  const windows = new Map<string, { count: number; expires: number }>()
+  // All windows share fixed WINDOW_MS and reset via delete+set, keeping Map strictly sorted by expires.
+  const windows = new Map<string, { operation: ApiOperation; count: number; expires: number }>()
+  const counts: Record<ApiOperation, number> = { parse: 0, download: 0 }
   let closed = false
+  const removeKey = (key: string, entry: { operation: ApiOperation }) => {
+    if (windows.delete(key)) counts[entry.operation] = Math.max(0, counts[entry.operation] - 1)
+  }
   const cleanup = (time: number) => {
-    for (const [key, window] of windows) if (time >= window.expires) windows.delete(key)
+    for (const [key, window] of windows) {
+      if (time < window.expires) break
+      removeKey(key, window)
+    }
   }
   const timer = setInterval(() => {
     try {
@@ -55,10 +66,14 @@ export function createRateLimiter(
       const key = `${operation}:${clientId}`
       let window = windows.get(key)
       if (!window || time >= window.expires) {
-        if (!window && windows.size >= maxKeys) cleanup(time)
-        if (!window && windows.size >= maxKeys) return { status: 'unavailable' }
-        window = { count: 0, expires: time + 60_000 }
+        if (window) removeKey(key, window)
+        if (windows.size >= maxKeys || counts[operation] >= perOperationMax) cleanup(time)
+        if (windows.size >= maxKeys || counts[operation] >= perOperationMax) {
+          return { status: 'unavailable' }
+        }
+        window = { operation, count: 0, expires: time + WINDOW_MS }
         windows.set(key, window)
+        counts[operation]++
       }
       if (window.count >= (operation === 'parse' ? 10 : 120)) {
         return { status: 'limited', retryAfter: Math.ceil((window.expires - time) / 1000) }
@@ -70,6 +85,8 @@ export function createRateLimiter(
       closed = true
       clearInterval(timer)
       windows.clear()
+      counts.parse = 0
+      counts.download = 0
     },
   }
 }

@@ -25,11 +25,18 @@ export function createLogSummary({ maxRequests = 100_000, version } = {}) {
   const requests = new Map()
   let ignoredLines = 0
   let duplicateEvents = 0
-  function add(line) {
+  function add(input) {
     let event
-    try {
-      event = JSON.parse(line)
-    } catch {
+    if (typeof input === 'string') {
+      try {
+        event = JSON.parse(input)
+      } catch {
+        ignoredLines++
+        return
+      }
+    } else if (input && typeof input === 'object' && !Array.isArray(input)) {
+      event = input
+    } else {
       ignoredLines++
       return
     }
@@ -41,12 +48,6 @@ export function createLogSummary({ maxRequests = 100_000, version } = {}) {
     ) {
       ignoredLines++
       return
-    }
-    let request = requests.get(event.requestId)
-    if (!request) {
-      if (requests.size >= maxRequests) throw new Error('Too many requests; split the input log')
-      request = { attempts: new Map() }
-      requests.set(event.requestId, request)
     }
     if (event.event === 'upstream_attempt') {
       if (
@@ -60,18 +61,27 @@ export function createLogSummary({ maxRequests = 100_000, version } = {}) {
         ignoredLines++
         return
       }
+    }
+    let request = requests.get(event.requestId)
+    if (!request) {
+      if (requests.size >= maxRequests) throw new Error('Too many requests; split the input log')
+      request = { attempts: new Map() }
+      requests.set(event.requestId, request)
+    }
+    if (event.event === 'upstream_attempt') {
       const key = `${event.strategy}:${event.endpoint}:${event.attempt}`
       if (request.attempts.has(key)) {
         duplicateEvents++
         return true
       }
+      const cancelled = event.result === 'cancelled'
       request.parse = true
       request.attempts.set(key, {
         strategy: event.strategy,
         success: event.result === 'success',
-        cancelled: event.result === 'cancelled',
-        rateLimited: event.status === 429,
-        forbidden: event.status === 403,
+        cancelled,
+        rateLimited: !cancelled && event.status === 429,
+        forbidden: !cancelled && event.status === 403,
         timeout: event.result === 'timeout',
         durationMs: finite(event.durationMs) ? event.durationMs : undefined,
       })
@@ -165,19 +175,18 @@ export function createLogSummary({ maxRequests = 100_000, version } = {}) {
       parse.observed++
       const selection = request.parse_selection
       const terminal = request.parse_stream_complete ?? request.request_error ?? selection
+      const streamErrorStatus =
+        request.parse_stream_complete?.status ?? request.request_error?.status
+      const isCancelled =
+        terminal?.outcome === 'cancelled' || terminal?.cancelled || terminal?.reason === 'cancelled'
       if (
-        (response?.status >= 500 || terminal?.outcome === 'error') &&
-        terminal?.outcome !== 'cancelled' &&
-        !terminal?.cancelled &&
-        terminal?.reason !== 'cancelled'
+        !isCancelled &&
+        (response?.status >= 500 ||
+          (terminal?.outcome === 'error' &&
+            (streamErrorStatus === undefined || streamErrorStatus >= 500)))
       )
         parse.serverErrors++
-      if (
-        terminal?.outcome === 'cancelled' ||
-        terminal?.cancelled ||
-        terminal?.reason === 'cancelled'
-      )
-        parse.cancelled++
+      if (isCancelled) parse.cancelled++
       else if (terminal?.outcome === 'error' || request.request_error || response?.status >= 400)
         parse.failed++
       else if (terminal?.outcome === 'success' && selection?.outcome === 'success') {

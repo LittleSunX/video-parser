@@ -1,5 +1,5 @@
 import { validateVideoInfo, type VideoContractIssue } from '../../../shared/video-contract'
-import type { VideoInfo } from '../types/video'
+import type { ValidatedVideoInfo } from '../types/video'
 import { ParseError } from './parse-error'
 
 function httpMessage(response: Response): string {
@@ -18,7 +18,7 @@ function httpMessage(response: Response): string {
 export async function readVideoResponse(
   response: Response,
   signal?: AbortSignal,
-): Promise<VideoInfo> {
+): Promise<ValidatedVideoInfo> {
   let payload: unknown
   try {
     payload = await response.json()
@@ -29,8 +29,19 @@ export async function readVideoResponse(
   return readVideoPayload(payload, response)
 }
 
+/** 抛出结构化的 API 错误载荷；永不正常返回。 */
+export function throwVideoErrorPayload(error: unknown, response: Response): never {
+  if (response.status === 429) throw new ParseError('RATE_LIMITED', httpMessage(response))
+  if (error && typeof error === 'object') {
+    const message = (error as Record<string, unknown>).message
+    if (typeof message === 'string' && message.trim() && message.length <= 300)
+      throw new ParseError((error as Record<string, unknown>).code, message)
+  }
+  throw new ParseError('HTTP_ERROR', httpMessage(response))
+}
+
 /** JSON 与渐进结果使用相同的资源和状态校验。 */
-export function readVideoPayload(payload: unknown, response: Response): VideoInfo {
+export function readVideoPayload(payload: unknown, response: Response): ValidatedVideoInfo {
   if (response.status === 429) throw new ParseError('RATE_LIMITED', httpMessage(response))
   if (!payload || typeof payload !== 'object')
     throw new ParseError('INVALID_RESPONSE', httpMessage(response))

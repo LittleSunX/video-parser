@@ -18,7 +18,12 @@ watch(
   () => !props.showTask && inlineActionVisible.value,
   (hidden) => {
     if (hidden && barElement.value?.contains(document.activeElement)) {
-      props.actionElement?.focus({ preventScroll: true })
+      const target = props.actionElement
+      if (target && !(target instanceof HTMLButtonElement && target.disabled)) {
+        target.focus({ preventScroll: true })
+      } else {
+        target?.closest<HTMLElement>('[tabindex]')?.focus({ preventScroll: true })
+      }
     }
   },
 )

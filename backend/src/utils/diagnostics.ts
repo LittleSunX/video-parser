@@ -35,38 +35,7 @@ interface DiagnosticFields {
   rangeRequest?: boolean
 }
 
-export type UpstreamStrategy = 'web-detail' | 'mobile-feed' | 'mobile-ssr' | 'page-meta'
-export type UpstreamEndpoint =
-  | 'web-detail'
-  | 'feed-amemv-6383'
-  | 'feed-amemv-1128'
-  | 'feed-snssdk-6383'
-  | 'feed-snssdk-1128'
-  | 'source-page'
-  | 'share-video'
-  | 'share-video-app'
-  | 'share-video-ssr'
-  | 'share-note'
-  | 'share-slides'
-  | 'mobile-note'
-  | 'current-page'
-export type UpstreamResult =
-  | 'success'
-  | 'http_error'
-  | 'empty_response'
-  | 'invalid_json'
-  | 'item_missing'
-  | 'page_too_small'
-  | 'router_data_missing'
-  | 'page_mismatch'
-  | 'resource_missing'
-  | 'timeout'
-  | 'cancelled'
-  | 'network_error'
-  | 'read_error'
-  | 'extract_error'
-
-const DIAGNOSTIC_EVENTS = new Set([
+const DIAGNOSTIC_EVENT_LIST = [
   'request_response',
   'request_error',
   'parse_result',
@@ -77,9 +46,11 @@ const DIAGNOSTIC_EVENTS = new Set([
   'upstream_attempt',
   'parse_stream_complete',
   'download_transfer',
-])
-const UPSTREAM_STRATEGIES = new Set(['web-detail', 'mobile-feed', 'mobile-ssr', 'page-meta'])
-const UPSTREAM_ENDPOINTS = new Set([
+] as const
+
+const UPSTREAM_STRATEGY_LIST = ['web-detail', 'mobile-feed', 'mobile-ssr', 'page-meta'] as const
+
+const UPSTREAM_ENDPOINT_LIST = [
   'web-detail',
   'feed-amemv-6383',
   'feed-amemv-1128',
@@ -93,8 +64,9 @@ const UPSTREAM_ENDPOINTS = new Set([
   'share-slides',
   'mobile-note',
   'current-page',
-])
-const UPSTREAM_RESULTS = new Set([
+] as const
+
+const UPSTREAM_RESULT_LIST = [
   'success',
   'http_error',
   'empty_response',
@@ -109,7 +81,16 @@ const UPSTREAM_RESULTS = new Set([
   'network_error',
   'read_error',
   'extract_error',
-])
+] as const
+
+export type UpstreamStrategy = (typeof UPSTREAM_STRATEGY_LIST)[number]
+export type UpstreamEndpoint = (typeof UPSTREAM_ENDPOINT_LIST)[number]
+export type UpstreamResult = (typeof UPSTREAM_RESULT_LIST)[number]
+
+const DIAGNOSTIC_EVENTS = new Set<string>(DIAGNOSTIC_EVENT_LIST)
+const UPSTREAM_STRATEGIES = new Set<string>(UPSTREAM_STRATEGY_LIST)
+const UPSTREAM_ENDPOINTS = new Set<string>(UPSTREAM_ENDPOINT_LIST)
+const UPSTREAM_RESULTS = new Set<string>(UPSTREAM_RESULT_LIST)
 
 export interface Diagnostics {
   requestId: string

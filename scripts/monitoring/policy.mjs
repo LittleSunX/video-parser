@@ -30,7 +30,8 @@ export function monitorConfig(input = {}) {
     url.pathname !== '/api/health'
   )
     throw new Error('Invalid health URL')
-  if (!/^[a-zA-Z0-9_-]{1,80}\.service$/.test(config.unit)) throw new Error('Invalid service unit')
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_@.-]{0,79}\.service$/.test(config.unit))
+    throw new Error('Invalid service unit')
   for (const [name, min, max] of [
     ['windowSeconds', 60, 3600],
     ['minSamples', 1, 10000],

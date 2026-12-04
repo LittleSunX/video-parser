@@ -114,8 +114,8 @@ export function runOrderedCandidates(
       if (settled || signal.aborted || decisionQueued) return
       while (head < count && candidates[head]?.done) {
         if (candidates[head]?.result) {
-          decisionQueued = true
           resumeDrain = attempts.hold()
+          decisionQueued = true
           for (const candidate of candidates)
             if (candidate?.ticket.queued) candidate.controller.abort()
           // Drain already completed body/extraction microtasks; do not wait for a slow response.

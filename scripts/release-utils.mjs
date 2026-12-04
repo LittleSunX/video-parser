@@ -69,10 +69,10 @@ export function endpoint(base, path) {
   return new URL(path, url).href
 }
 
-export function timeoutValue(value, fallback = 45000) {
+export function timeoutValue(value, fallback = 45000, max = 120000) {
   const timeout = value === undefined ? fallback : Number(value)
-  if (!Number.isInteger(timeout) || timeout < 100 || timeout > 120000)
-    throw new Error('超时必须是 100 至 120000 之间的毫秒数')
+  if (!Number.isInteger(timeout) || timeout < 100 || timeout > max)
+    throw new Error(`超时必须是 100 至 ${max} 之间的毫秒数`)
   return timeout
 }
 

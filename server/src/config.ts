@@ -5,6 +5,7 @@ export interface ServerConfig {
   port: number
   trustProxy: 'none' | 'loopback'
   maxConcurrentParses: number
+  maxParsesPerIp: number
   maxConcurrentDownloads: number
   maxDownloadsPerIp: number
   shutdownTimeoutMs: number
@@ -30,6 +31,7 @@ export function readConfig(env: Record<string, string | undefined> = process.env
     port: integer('PORT', 8787, 65535),
     trustProxy,
     maxConcurrentParses: integer('MAX_CONCURRENT_PARSES', 8),
+    maxParsesPerIp: integer('MAX_PARSES_PER_IP', 2),
     maxConcurrentDownloads: integer('MAX_CONCURRENT_DOWNLOADS', 16),
     maxDownloadsPerIp: integer('MAX_DOWNLOADS_PER_IP', 4),
     shutdownTimeoutMs: integer('SHUTDOWN_TIMEOUT_MS', 15_000, 2_147_483_647),

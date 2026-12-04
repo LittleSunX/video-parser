@@ -18,11 +18,11 @@ jobs:
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
           cache: npm
@@ -30,6 +30,10 @@ jobs:
       - run: npm run check
         env:
           VITE_API_BASE_URL: /
+      - name: Validate monitoring service and timer
+        run: |
+          if [ ! -e /usr/bin/node ]; then sudo ln -s "$(command -v node)" /usr/bin/node; fi
+          systemd-analyze verify deploy/video-parser-monitor.service deploy/video-parser-monitor.timer
       - name: Package the checked frontend and Node build
         run: |
           node --input-type=module <<'NODE'
@@ -40,7 +44,7 @@ jobs:
           if (dirty || commit !== process.env.GITHUB_SHA) throw new Error('Git source changed during the build');
           await createVpsArchive(process.cwd(), join(process.env.RUNNER_TEMP, 'vps-build'), commit);
           NODE
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
           name: vps-release-${{ github.run_attempt }}
@@ -56,14 +60,14 @@ jobs:
     environment:
       name: production-vps
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: ${{ runner.temp }}/vps-bundle
@@ -84,6 +88,14 @@ jobs:
           for (const name of ['VPS_HOST', 'VPS_USER', 'VPS_SITE', 'VPS_SSH_PRIVATE_KEY', 'VPS_SSH_KNOWN_HOSTS']) {
             if (!process.env[name]?.trim()) throw new Error('Missing deployment setting: ' + name);
           }
+          const rawPort = (process.env.VPS_PORT ?? '').trim();
+          if (rawPort && !/^[1-9]\d{0,4}$/.test(rawPort)) {
+            throw new Error('Invalid deployment setting: VPS_PORT');
+          }
+          const port = rawPort ? Number(rawPort) : 22;
+          if (!Number.isInteger(port) || port < 1 || port > 65535) {
+            throw new Error('Invalid deployment setting: VPS_PORT');
+          }
           const directory = join(process.env.RUNNER_TEMP, 'video-parser-vps-deploy');
           await mkdir(directory, { recursive: true, mode: 0o700 });
           await chmod(directory, 0o700);
@@ -95,7 +107,7 @@ jobs:
           await writeFile(join(directory, 'config.json'), JSON.stringify({
             host: process.env.VPS_HOST,
             user: process.env.VPS_USER,
-            port: Number(process.env.VPS_PORT || '22'),
+            port,
             site: process.env.VPS_SITE,
             identityFile,
             knownHostsFile,

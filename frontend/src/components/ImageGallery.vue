@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ImageAsset } from '../types/video'
 import AppIcon from './AppIcon.vue'
+import ImageLightbox from './ImageLightbox.vue'
 
 const props = defineProps<{
   images: ImageAsset[]
@@ -16,14 +17,11 @@ const emit = defineEmits<{
 }>()
 const view = ref<'single' | 'grid'>('single')
 const selected = computed(() => props.images[props.selectedIndex])
-const dialog = ref<HTMLDialogElement>()
 const mainImage = ref<HTMLImageElement>()
 const thumbnailsElement = ref<HTMLElement>()
 const zoomed = ref(false)
 const imageFailed = ref(false)
 const imageLoading = ref(false)
-let previousOverflow = ''
-let returnFocus: HTMLElement | null = null
 let touchStart: { x: number; y: number } | undefined
 
 watch(
@@ -55,7 +53,7 @@ watch(
   () => props.images.length,
   (length) => {
     if (props.selectedIndex >= length) emit('update:selectedIndex', Math.max(0, length - 1))
-    if (!length) closeZoom()
+    if (!length) zoomed.value = false
   },
 )
 
@@ -73,6 +71,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 function onWindowKeydown(event: KeyboardEvent) {
   if (
     props.images.length <= 1 ||
+    (view.value !== 'single' && !zoomed.value) ||
     event.defaultPrevented ||
     event.metaKey ||
     event.ctrlKey ||
@@ -85,21 +84,12 @@ function onWindowKeydown(event: KeyboardEvent) {
     select(props.selectedIndex + (event.key === 'ArrowLeft' ? -1 : 1))
   }
 }
-async function openZoom() {
-  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+function openZoom() {
+  if (zoomed.value || !selected.value?.url || imageFailed.value) return
   zoomed.value = true
-  await nextTick()
-  if (!dialog.value || !zoomed.value) return
-  previousOverflow = document.body.style.overflow
-  dialog.value.showModal()
-  document.body.style.overflow = 'hidden'
 }
 function closeZoom() {
-  if (!zoomed.value) return
   zoomed.value = false
-  dialog.value?.close()
-  document.body.style.overflow = previousOverflow
-  returnFocus?.focus()
 }
 function saveFromZoom(live: boolean) {
   const index = props.selectedIndex
@@ -135,7 +125,7 @@ onBeforeUnmount(() => {
         >{{ String(selectedIndex + 1).padStart(2, '0') }}
         <span>/ {{ String(images.length).padStart(2, '0') }}</span></span
       >
-      <div v-if="images.length > 1" class="view-switch" aria-label="浏览方式">
+      <div v-if="images.length > 1" class="view-switch" role="group" aria-label="浏览方式">
         <button type="button" :aria-pressed="view === 'single'" @click="view = 'single'">
           <AppIcon name="image" />大图
         </button>
@@ -158,6 +148,7 @@ onBeforeUnmount(() => {
             :src="selected.url"
             :alt="title + ' · 第 ' + (selectedIndex + 1) + ' 张'"
             :class="{ 'is-loading': imageLoading }"
+            referrerpolicy="no-referrer"
             decoding="async"
             fetchpriority="high"
             @load="imageLoading = false"
@@ -175,15 +166,13 @@ onBeforeUnmount(() => {
         <span class="media-badge">{{
           selected.livePhotoUrl ? '含实况 · 静态预览' : '静态图片'
         }}</span>
-        <button
+        <span
           v-if="selected.url && !imageFailed"
-          type="button"
           class="expand-button icon-button"
-          aria-label="放大图片"
-          @click="openZoom"
+          aria-hidden="true"
         >
           <AppIcon name="expand" />
-        </button>
+        </span>
         <button
           v-if="images.length > 1"
           type="button"
@@ -242,11 +231,12 @@ onBeforeUnmount(() => {
         v-if="images.length > 1"
         ref="thumbnailsElement"
         class="thumbnails"
+        role="group"
         aria-label="选择图片"
       >
         <button
           v-for="(asset, index) in images"
-          :key="index"
+          :key="asset.url || asset.livePhotoUrl || index"
           type="button"
           class="thumbnail"
           :aria-label="
@@ -255,18 +245,22 @@ onBeforeUnmount(() => {
           :aria-pressed="selectedIndex === index"
           @click="select(index)"
         >
-          <img v-if="asset.url" :src="asset.url" alt="" loading="lazy" decoding="async" /><AppIcon
-            v-else
-            name="film"
-          />
+          <img
+            v-if="asset.url"
+            :src="asset.url"
+            alt=""
+            referrerpolicy="no-referrer"
+            loading="lazy"
+            decoding="async"
+          /><AppIcon v-else name="film" />
           <span><AppIcon v-if="asset.livePhotoUrl" name="live" />{{ index + 1 }}</span>
         </button>
       </div>
     </template>
-    <div v-else class="contact-sheet" aria-label="全部图片">
+    <div v-else class="contact-sheet" role="group" aria-label="全部图片">
       <button
         v-for="(asset, index) in images"
-        :key="index"
+        :key="asset.url || asset.livePhotoUrl || index"
         type="button"
         class="contact-item"
         :aria-label="'查看第 ' + (index + 1) + ' 张' + (asset.livePhotoUrl ? '实况图片' : '图片')"
@@ -277,6 +271,7 @@ onBeforeUnmount(() => {
           v-if="asset.url"
           :src="asset.url"
           :alt="'第 ' + (index + 1) + ' 张'"
+          referrerpolicy="no-referrer"
           loading="lazy"
           decoding="async"
         /><span v-else class="contact-placeholder"><AppIcon name="film" />实况视频</span>
@@ -286,93 +281,19 @@ onBeforeUnmount(() => {
         >
       </button>
     </div>
-    <Teleport to="body">
-      <dialog
-        ref="dialog"
-        class="image-dialog"
-        aria-label="图片放大预览"
-        @close="closeZoom"
-        @cancel.prevent="closeZoom"
-        @click.self="closeZoom"
-      >
-        <template v-if="zoomed && selected">
-          <div class="dialog-header">
-            <span aria-live="polite"
-              >第 {{ selectedIndex + 1 }} / {{ images.length }} 张 ·
-              {{ selected.livePhotoUrl ? 'Live Photo' : '静态图片' }}</span
-            ><button
-              type="button"
-              class="icon-button"
-              aria-label="关闭放大预览"
-              autofocus
-              @click="closeZoom"
-            >
-              <AppIcon name="close" />
-            </button>
-          </div>
-          <div class="dialog-media" @touchstart.passive="startSwipe" @touchend.passive="endSwipe">
-            <img
-              v-if="selected.url && !imageFailed"
-              :src="selected.url"
-              :alt="title + ' · 第 ' + (selectedIndex + 1) + ' 张'"
-              @error="imageFailed = true"
-            />
-            <div v-else class="media-placeholder">
-              <AppIcon name="image" /><span>暂无静态预览，可关闭预览后下载</span>
-            </div>
-            <button
-              v-if="images.length > 1"
-              type="button"
-              class="gallery-prev gallery-nav icon-button"
-              aria-label="上一张图片"
-              :disabled="selectedIndex === 0"
-              @click="select(selectedIndex - 1)"
-            >
-              <AppIcon name="left" />
-            </button>
-            <button
-              v-if="images.length > 1"
-              type="button"
-              class="gallery-next gallery-nav icon-button"
-              aria-label="下一张图片"
-              :disabled="selectedIndex === images.length - 1"
-              @click="select(selectedIndex + 1)"
-            >
-              <AppIcon name="right" />
-            </button>
-          </div>
-          <div class="dialog-footer">
-            <p class="dialog-hint">左右滑动或方向键切换 · Esc 关闭</p>
-            <div v-if="selected.url || selected.livePhotoUrl" class="dialog-actions">
-              <button
-                v-if="selected.url"
-                type="button"
-                class="secondary-button"
-                :aria-label="
-                  '保存第 ' +
-                  (selectedIndex + 1) +
-                  ' 张' +
-                  (selected.watermarkFree ? '无水印原图' : '高清原图')
-                "
-                :disabled="downloadDisabled"
-                @click="saveFromZoom(false)"
-              >
-                <AppIcon name="download" />{{ selected.watermarkFree ? '无水印原图' : '高清原图' }}
-              </button>
-              <button
-                v-if="selected.livePhotoUrl"
-                type="button"
-                class="secondary-button"
-                :aria-label="'保存第 ' + (selectedIndex + 1) + ' 项动态 MP4'"
-                :disabled="downloadDisabled"
-                @click="saveFromZoom(true)"
-              >
-                <AppIcon name="film" />动态 MP4
-              </button>
-            </div>
-          </div>
-        </template>
-      </dialog>
-    </Teleport>
+    <ImageLightbox
+      :open="zoomed"
+      :images="images"
+      :selected-index="selectedIndex"
+      :title="title"
+      :download-disabled="downloadDisabled"
+      :image-failed="imageFailed"
+      @close="closeZoom"
+      @select="select"
+      @save="saveFromZoom"
+      @image-error="imageFailed = true"
+      @touchstart="startSwipe"
+      @touchend="endSwipe"
+    />
   </section>
 </template>

@@ -1,5 +1,11 @@
 import type { ApiVersion } from '@video-parser/backend/runtime'
-import { createDiagnostics, downloadErrorPage, withDiagnostics } from '@video-parser/backend/http'
+import {
+  CORS_HEADERS,
+  createDiagnostics,
+  downloadErrorPage,
+  ERROR_TOKEN_PATTERN,
+  withDiagnostics,
+} from '@video-parser/backend/http'
 
 /** Adapter errors use the same diagnostics and native-download protocol as the core. */
 export async function publicError(
@@ -10,22 +16,18 @@ export async function publicError(
   request?: Request,
 ): Promise<Response> {
   const trace = createDiagnostics(version)
-  const headers = new Headers({
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Range',
-    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-    'Access-Control-Expose-Headers': 'Retry-After',
-    'Cache-Control': 'no-store',
-  })
+  const headers = new Headers(CORS_HEADERS)
   if (status === 503) headers.set('Retry-After', '1')
   let response = Response.json({ success: false, error: { code, message } }, { status, headers })
   if (request?.method === 'GET') {
-    const url = new URL(request.url)
-    const token = url.searchParams.get('errorToken') ?? ''
-    if (
-      url.pathname === '/api/download' &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)
-    ) {
+    let url: URL | undefined
+    try {
+      url = new URL(request.url)
+    } catch {
+      url = undefined
+    }
+    const token = url?.searchParams.get('errorToken') ?? ''
+    if (url?.pathname === '/api/download' && ERROR_TOKEN_PATTERN.test(token)) {
       response = await downloadErrorPage(response, token, trace)
     }
   }

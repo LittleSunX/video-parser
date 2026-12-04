@@ -9,7 +9,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-/** 校验明确的绝对 HTTP(S) URL：必须含双斜杠与主机名，不含空白、控制字符、反斜杠或凭据。 */
+/** 校验明确的绝对 HTTP(S) URL：必须含双斜杠与主机名，不含空白、控制字符，且 authority 不含反斜杠或凭据。 */
 export function isSafeHttpUrl(value: unknown, httpsOnly = false): boolean {
   if (typeof value !== 'string' || !/^https?:\/\/[^/\\?#]+/i.test(value)) return false
   for (let index = 0; index < value.length; index += 1) {
@@ -55,7 +55,7 @@ export function validateVideoInfo(data: unknown): Validation {
         (image) =>
           record(image) &&
           typeof image.url === 'string' &&
-          (image.url === '' || isSafeHttpUrl(image.url)) &&
+          (image.url === '' ? image.livePhotoUrl !== undefined : isSafeHttpUrl(image.url)) &&
           (image.livePhotoUrl === undefined || isSafeHttpUrl(image.livePhotoUrl)) &&
           (image.watermarkFree === undefined || typeof image.watermarkFree === 'boolean'),
       ))
