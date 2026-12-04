@@ -82,12 +82,26 @@ jobs:
         run: |
           tmp_ng="$(mktemp -d)"
           trap 'rm -rf "$tmp_ng"' EXIT
+          mkdir -p "$tmp_ng/client" "$tmp_ng/proxy" "$tmp_ng/fastcgi" "$tmp_ng/uwsgi" "$tmp_ng/scgi"
           openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp_ng/key.pem" -out "$tmp_ng/cert.pem" -days 1 -subj "/CN=video.example.com" >/dev/null 2>&1
           sed -e "s|/etc/letsencrypt/live/video.example.com/fullchain.pem|$tmp_ng/cert.pem|g" \
             -e "s|/etc/letsencrypt/live/video.example.com/privkey.pem|$tmp_ng/key.pem|g" \
             deploy/frontend-nginx.conf > "$tmp_ng/site.conf"
-          printf 'events {}\nhttp { include %s/site.conf; }\n' "$tmp_ng" > "$tmp_ng/nginx.conf"
-          nginx -t -c "$tmp_ng/nginx.conf" -p "$tmp_ng"
+          cat > "$tmp_ng/nginx.conf" <<EOF
+          pid $tmp_ng/nginx.pid;
+          error_log $tmp_ng/error.log;
+          events {}
+          http {
+            access_log $tmp_ng/access.log;
+            client_body_temp_path $tmp_ng/client;
+            proxy_temp_path $tmp_ng/proxy;
+            fastcgi_temp_path $tmp_ng/fastcgi;
+            uwsgi_temp_path $tmp_ng/uwsgi;
+            scgi_temp_path $tmp_ng/scgi;
+            include $tmp_ng/site.conf;
+          }
+          EOF
+          nginx -t -e "$tmp_ng/error.log" -c "$tmp_ng/nginx.conf" -p "$tmp_ng"
 
   browser:
     timeout-minutes: 20
