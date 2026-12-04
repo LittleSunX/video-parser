@@ -1,12 +1,15 @@
 import type { ApiResponse } from '../types/video'
 
-const CORS_HEADERS = {
+export const CORS_HEADERS: Readonly<Record<string, string>> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'Content-Type, Range',
   'Access-Control-Expose-Headers': 'Retry-After',
   'Cache-Control': 'no-store',
   'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+  'X-Content-Type-Options': 'nosniff',
 }
+
+export const ERROR_TOKEN_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function jsonResponse<T>(
   payload: ApiResponse<T>,

@@ -15,6 +15,10 @@ export const monitoringAssets = [
 const timer = 'video-parser-monitor.timer'
 const monitor = 'video-parser-monitor.service'
 const journal = 'systemd-journald@video-parser.service'
+const journalSockets = [
+  'systemd-journald@video-parser.socket',
+  'systemd-journald-varlink@video-parser.socket',
+]
 const execute = promisify(execFile)
 
 async function existing(path) {
@@ -29,26 +33,36 @@ async function existing(path) {
   }
 }
 
-async function safeDirectory(path, create = false) {
+async function safeDirectory(path, create = false, mode = 0o755) {
   const parent = dirname(path)
-  if (parent !== path) await safeDirectory(parent, create)
+  if (parent !== path) await safeDirectory(parent, create, 0o755)
   try {
     const info = await fs.lstat(path)
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Unsafe monitoring directory')
     return info.mode & 0o7777
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
-    if (create) await fs.mkdir(path, { mode: 0o755 })
+    if (create) await fs.mkdir(path, { mode })
   }
 }
 
-async function replaceFile(path, value) {
-  await safeDirectory(dirname(path), true)
+async function syncFile(path) {
+  const handle = await fs.open(path, 'r+')
+  try {
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+async function replaceFile(path, value, directoryMode = 0o755) {
+  await safeDirectory(dirname(path), true, directoryMode)
   const temporary = path + '.' + randomUUID() + '.tmp'
   try {
     await fs.writeFile(temporary, value.body, { flag: 'wx', mode: value.mode })
     await fs.chmod(temporary, value.mode)
     if (process.platform !== 'win32') await fs.chown(temporary, value.uid, value.gid)
+    await syncFile(temporary)
     await fs.rename(temporary, path)
   } finally {
     await fs.unlink(temporary).catch((error) => {
@@ -115,10 +129,10 @@ export async function prepareMonitoring(
       join(etc, 'systemd/journald@video-parser.conf'),
       true,
     ],
-    ['operations/monitor.example.json', join(etc, 'video-parser/monitor.json'), true, 0o600],
+    ['operations/monitor.example.json', join(etc, 'video-parser/monitor.json'), true, 0o600, 0o750],
   ]
   const changes = []
-  for (const [name, path, preserve, mode = 0o644] of specs) {
+  for (const [name, path, preserve, mode = 0o644, directoryMode = 0o755] of specs) {
     await safeDirectory(dirname(path))
     const before = await existing(path)
     if (preserve && before) continue
@@ -136,12 +150,13 @@ export async function prepareMonitoring(
       before.gid === after.gid
     )
       continue
-    changes.push({ path, before, after })
+    changes.push({ path, before, after, directoryMode })
   }
   const written = []
   let started = false
   let changedProgramMode = false
   let enableAttempted = false
+  let timerNeedsResume = false
   return {
     async install() {
       started = true
@@ -155,14 +170,13 @@ export async function prepareMonitoring(
         changedProgramMode = programDirectoryMode !== undefined
       }
       for (const change of changes) {
-        await replaceFile(change.path, change.after)
+        await replaceFile(change.path, change.after, change.directoryMode)
         written.push(change)
       }
-      await run('/usr/bin/systemd-analyze', [
-        'verify',
-        join(etc, 'systemd/system', monitor),
-        join(etc, 'systemd/system', timer),
-      ])
+      const verifyUnits = [join(etc, 'systemd/system', monitor), join(etc, 'systemd/system', timer)]
+      const apiUnitPath = join(etc, 'systemd/system', 'video-parser.service')
+      if (await existing(apiUnitPath)) verifyUnits.push(apiUnitPath)
+      await run('/usr/bin/systemd-analyze', ['verify', ...verifyUnits])
       await command(['daemon-reload'])
       // Restart only this project's journal; the API is stopped by the release transaction.
       await command(['restart', journal])
@@ -192,20 +206,36 @@ export async function prepareMonitoring(
       await command(['is-active', '--quiet', timer])
       await command(['is-enabled', '--quiet', timer])
     },
-    async rollback() {
+    async rollback({ startTimer = true } = {}) {
       if (!started) return
       await stopMonitor()
       if (enableAttempted && enabled !== 'enabled') await command(['disable', timer])
       for (const change of [...written].reverse()) {
-        if (change.before) await replaceFile(change.path, change.before)
+        if (change.before) await replaceFile(change.path, change.before, change.directoryMode)
         else await fs.unlink(change.path)
       }
       if (changedProgramMode) await fs.chmod(programDirectory, programDirectoryMode)
       await command(['daemon-reload'])
-      await command([journalActive ? 'restart' : 'stop', journal])
+      if (journalActive) {
+        await command(['restart', journal])
+      } else {
+        await command(['stop', journal])
+        for (const unit of journalSockets) {
+          if ((await unitState(unit, 'LoadState')).stdout.trim() === 'loaded')
+            await command(['stop', unit])
+        }
+      }
       if (enabled === 'enabled') await command(['enable', timer])
       if (enabled === 'enabled-runtime') await command(['enable', '--runtime', timer])
-      if (active) await command(['start', timer])
+      if (active) {
+        if (startTimer) await command(['start', timer])
+        else timerNeedsResume = true
+      }
+    },
+    async resumeTimer() {
+      if (!timerNeedsResume) return
+      timerNeedsResume = false
+      await command(['start', timer])
     },
   }
 }

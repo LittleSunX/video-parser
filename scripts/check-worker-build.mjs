@@ -1,16 +1,18 @@
 import { build } from 'esbuild'
 import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { builtinModules } from 'node:module'
+import { builtinModules, createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import process from 'node:process'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { isMain } from './release-utils.mjs'
 
 const repositoryRoot = fileURLToPath(new URL('../', import.meta.url))
 const builtins = new Set(builtinModules.map((name) => name.replace(/^node:/, '')))
 const execFileAsync = promisify(execFile)
+const workerRequire = createRequire(new URL('../worker/package.json', import.meta.url))
 
 // A separate browser build deliberately has no Wrangler/Node compatibility shims.
 // It does not load .env/.dev.vars, authenticate, deploy, or use a fixed dev port.
@@ -63,15 +65,19 @@ async function checkWranglerBuild() {
     const source = await readFile(join(repositoryRoot, 'worker/wrangler.jsonc'), 'utf8')
     const config = source.replace(
       '"main": "src/index.ts"',
-      '"main": ' + JSON.stringify(join(repositoryRoot, 'worker/src/index.ts')),
+      () => '"main": ' + JSON.stringify(join(repositoryRoot, 'worker/src/index.ts')),
     )
     if (config === source) throw new Error('Unable to locate the Worker entry in wrangler.jsonc')
     const path = join(directory, 'wrangler.jsonc')
     await writeFile(path, config)
+    const wranglerBinary = join(
+      dirname(workerRequire.resolve('wrangler/package.json')),
+      'bin/wrangler.js',
+    )
     await execFileAsync(
       process.execPath,
       [
-        join(repositoryRoot, 'node_modules/wrangler/bin/wrangler.js'),
+        wranglerBinary,
         'deploy',
         '--dry-run',
         '--config',
@@ -98,7 +104,7 @@ async function checkWranglerBuild() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isMain(import.meta.url)) {
   const metafile = await checkWorkerBuild()
   process.stdout.write(
     `Worker browser build verified: ${Object.keys(metafile.inputs).length} inputs; no server/src or Node builtins.\n`,

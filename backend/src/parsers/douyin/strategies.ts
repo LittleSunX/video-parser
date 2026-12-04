@@ -132,7 +132,7 @@ export function runParseStrategies(
         })
       }
       if (video.videoUrl && !bestImage) {
-        const known = preserveCandidates(video, false)
+        const known = preserveCandidates(undefined, false)
         if (!known?.images?.length) {
           preview(video)
           finish(video)
@@ -187,7 +187,7 @@ export function runParseStrategies(
           trace?.emit('strategy_complete', {
             strategy: strategy.name,
             outcome: settled ? 'cancelled' : 'success',
-            durationMs: Date.now() - started,
+            durationMs: Math.max(0, Date.now() - started),
             imagesComplete: result.imagesComplete,
             ...mediaCounts(result.video),
           })
@@ -199,7 +199,7 @@ export function runParseStrategies(
           trace?.emit('strategy_complete', {
             strategy: strategy.name,
             outcome: controller.signal.aborted ? 'cancelled' : 'error',
-            durationMs: Date.now() - started,
+            durationMs: Math.max(0, Date.now() - started),
             code: errorCode(error),
           })
           if (!settled) {

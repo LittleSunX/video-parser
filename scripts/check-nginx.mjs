@@ -7,7 +7,8 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
+import { isMain } from './release-utils.mjs'
 import {
   fixtureBytes,
   fixtureId,
@@ -40,10 +41,10 @@ export function prerequisites() {
 // directives stay byte-for-byte from the real template (including regressions).
 export function renderTemplate(template, { directory, httpPort, httpsPort, nodePort }) {
   return template
-    .replaceAll('listen 80 ', `listen 127.0.0.1:${httpPort} `)
-    .replaceAll('listen [::]:80 ', `listen [::1]:${httpPort} `)
-    .replaceAll('listen 443 ', `listen 127.0.0.1:${httpsPort} `)
-    .replaceAll('listen [::]:443 ', `listen [::1]:${httpsPort} `)
+    .replace(/\blisten 80(?=[\s;])/g, `listen 127.0.0.1:${httpPort}`)
+    .replace(/\blisten \[::\]:80(?=[\s;])/g, `listen [::1]:${httpPort}`)
+    .replace(/\blisten 443(?=[\s;])/g, `listen 127.0.0.1:${httpsPort}`)
+    .replace(/\blisten \[::\]:443(?=[\s;])/g, `listen [::1]:${httpsPort}`)
     .replaceAll('http://127.0.0.1:8787', `http://127.0.0.1:${nodePort}`)
     .replaceAll('/etc/letsencrypt/live/example.com/fullchain.pem', `"${directory}/cert.pem"`)
     .replaceAll('/etc/letsencrypt/live/example.com/privkey.pem', `"${directory}/key.pem"`)
@@ -162,16 +163,38 @@ export async function checkNginx() {
     return child
   }
   const reserve = async () => {
-    const server = net.createServer()
-    reservations.push(server)
-    await new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', resolve)
-    })
-    const port = server.address().port
-    assert.ok(port > 1024)
-    ports.push(port)
-    return { port, release: () => new Promise((resolve) => server.close(resolve)) }
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const server4 = net.createServer()
+      await new Promise((resolve, reject) => {
+        server4.once('error', reject)
+        server4.listen(0, '127.0.0.1', resolve)
+      })
+      const port = server4.address().port
+      const server6 = net.createServer()
+      try {
+        await new Promise((resolve, reject) => {
+          server6.once('error', reject)
+          server6.listen(port, '::1', resolve)
+        })
+      } catch (error) {
+        await new Promise((resolve) => server4.close(resolve))
+        if (error?.code === 'EADDRINUSE' && attempt < 19) continue
+        throw error
+      }
+      assert.ok(port > 1024)
+      reservations.push(server4, server6)
+      ports.push(port)
+      return {
+        port,
+        release: async () => {
+          await Promise.all([
+            new Promise((resolve) => server4.close(resolve)),
+            new Promise((resolve) => server6.close(resolve)),
+          ])
+        },
+      }
+    }
+    throw new Error('Unable to reserve a shared IPv4/IPv6 loopback port')
   }
   const waitFor = async (predicate, label, timeout = 5000) => {
     const end = Date.now() + timeout
@@ -639,7 +662,7 @@ http {
   checkInterrupted()
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   try {
     await checkNginx()
   } catch (error) {

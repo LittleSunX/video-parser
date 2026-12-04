@@ -72,6 +72,7 @@ export function createApiServer(options: ApiServerOptions) {
   const limiter = createRateLimiter()
   const runtime: ApiRuntime = { version: options.version, rateLimit: limiter.limit }
   const counts = { parse: 0, download: 0 }
+  const parsesByIp = new Map<string, number>()
   const downloadsByIp = new Map<string, number>()
   const active = new Set<AbortController>()
   const sockets = new Set<Socket>()
@@ -84,6 +85,12 @@ export function createApiServer(options: ApiServerOptions) {
       if (stopping) {
         outgoing.setHeader('Connection', 'close')
         return failure(503, 'SERVER_BUSY', 'Server shutting down')
+      }
+      let parsedUrl: URL
+      try {
+        parsedUrl = new URL(request.url)
+      } catch {
+        return publicError(runtime.version, 400, 'INVALID_REQUEST', 'Invalid request URL')
       }
       const controller = new AbortController()
       // Keep Hono's body adapter and connection signal, adding our shutdown deadline.
@@ -106,37 +113,32 @@ export function createApiServer(options: ApiServerOptions) {
       } catch {
         return failure(400, 'INVALID_CLIENT_ADDRESS', 'Invalid client address')
       }
-      const path = new URL(request.url).pathname
+      const path = parsedUrl.pathname
       const operation =
-        request.method === 'OPTIONS'
-          ? undefined
-          : path === '/api/parse'
-            ? 'parse'
-            : path === '/api/download'
-              ? 'download'
-              : undefined
+        request.method === 'POST' && path === '/api/parse'
+          ? 'parse'
+          : request.method === 'GET' && path === '/api/download'
+            ? 'download'
+            : undefined
       if (operation) {
         const max =
           operation === 'parse' ? config.maxConcurrentParses : config.maxConcurrentDownloads
-        const perIp = downloadsByIp.get(clientId) ?? 0
-        if (
-          counts[operation] >= max ||
-          (operation === 'download' && perIp >= config.maxDownloadsPerIp)
-        ) {
+        const perIpMap = operation === 'parse' ? parsesByIp : downloadsByIp
+        const perIpMax = operation === 'parse' ? config.maxParsesPerIp : config.maxDownloadsPerIp
+        const perIp = perIpMap.get(clientId) ?? 0
+        if (counts[operation] >= max || perIp >= perIpMax) {
           return failure(503, 'SERVER_BUSY', 'Server busy, retry later')
         }
         counts[operation]++
-        if (operation === 'download') downloadsByIp.set(clientId, perIp + 1)
+        perIpMap.set(clientId, perIp + 1)
         let released = false
         const release = () => {
           if (released) return
           released = true
           counts[operation]--
-          if (operation === 'download') {
-            const remaining = (downloadsByIp.get(clientId) ?? 1) - 1
-            if (remaining) downloadsByIp.set(clientId, remaining)
-            else downloadsByIp.delete(clientId)
-          }
+          const remaining = (perIpMap.get(clientId) ?? 1) - 1
+          if (remaining) perIpMap.set(clientId, remaining)
+          else perIpMap.delete(clientId)
           outgoing.off('finish', release)
           outgoing.off('close', release)
         }
@@ -154,15 +156,27 @@ export function createApiServer(options: ApiServerOptions) {
         return failure(500, 'INTERNAL_ERROR', 'Internal server error')
       }
     },
-    { overrideGlobalObjects: false, autoCleanupIncoming: true },
+    {
+      overrideGlobalObjects: false,
+      autoCleanupIncoming: true,
+      errorHandler: () => publicError(runtime.version, 400, 'INVALID_REQUEST', 'Invalid request'),
+    },
   )
   // Bound receiving headers/body, including clients that keep sending tiny chunks.
   // Node returns 408 and closes the connection; completed uploads and response
   // streams are not subject to this deadline. Check often enough to free slots.
   const server = createServer(
     { requestTimeout: 10_000, headersTimeout: 10_000, connectionsCheckingInterval: 1000 },
-    listener,
+    (req, res) => {
+      void Promise.resolve(listener(req, res)).catch(() => {
+        options.logger?.('request_failed')
+        if (!res.headersSent) res.statusCode = 500
+        if (!res.writableEnded) res.end()
+      })
+    },
   )
+  server.keepAliveTimeout = 5_000
+  server.maxHeadersCount = 100
   server.on('connection', (socket) => {
     sockets.add(socket)
     socket.once('close', () => sockets.delete(socket))

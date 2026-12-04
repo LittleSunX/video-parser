@@ -98,7 +98,7 @@ export function isMediaItem(input: unknown): boolean {
 }
 
 export function normalizeAwemeId(value: unknown): string | undefined {
-  if (typeof value === 'string' && /^\d+$/.test(value)) return value
+  if (typeof value === 'string' && /^\d{1,64}$/.test(value)) return value
   if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
   return undefined
 }

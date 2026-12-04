@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { cp, lstat, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { cp, lstat, mkdtemp, open, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -22,8 +22,8 @@ import {
 
 const fields = new Set(['host', 'user', 'port', 'site', 'identityFile', 'knownHostsFile'])
 const filePath = (value, base) => {
-  if (typeof value !== 'string' || !value.trim() || /[\0\r\n]/.test(value))
-    throw new Error('SSH key and known_hosts file paths are required')
+  if (typeof value !== 'string' || !value.trim() || /[\0\r\n%]/.test(value))
+    throw new Error('SSH key and known_hosts file paths are required and must not contain %')
   return resolve(base, value.startsWith('~/') ? join(homedir(), value.slice(2)) : value)
 }
 
@@ -40,7 +40,7 @@ export function validateVpsConfig(value, base = repositoryRoot) {
     throw new Error('VPS host must be an IP address or DNS hostname')
   if (typeof value.user !== 'string' || !/^[a-z_][a-z\d_-]{0,31}$/i.test(value.user))
     throw new Error('Invalid SSH user')
-  const port = value.port ?? 22
+  const port = value.port === undefined ? 22 : value.port
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid SSH port')
   let site
   try {
@@ -184,16 +184,21 @@ export function runCommand(
       stdio: privateTransport ? 'ignore' : 'inherit',
       windowsHide: true,
     })
+    let killTimer
     const timer = setTimeout(() => {
-      child.kill()
+      child.kill('SIGTERM')
+      killTimer = setTimeout(() => child.kill('SIGKILL'), 2_000)
+      killTimer.unref()
       reject(new Error(`${basename(binary)} exceeded its deadline`))
     }, timeout)
     child.once('error', (error) => {
       clearTimeout(timer)
+      clearTimeout(killTimer)
       reject(error)
     })
     child.once('exit', (code) => {
       clearTimeout(timer)
+      clearTimeout(killTimer)
       if (code === 0) resolve()
       else
         reject(
@@ -273,8 +278,13 @@ async function prepareBundle(commit, temporary, bundleDirectory, run) {
 
 export async function deployVps(config, state, run = runCommand, bundleDirectory) {
   const plan = vpsDeploymentPlan(state, config, true)
-  for (const path of [config.identityFile, config.knownHostsFile])
-    if (!(await stat(path)).isFile()) throw new Error('Missing SSH key or trusted known_hosts file')
+  for (const path of [config.identityFile, config.knownHostsFile]) {
+    const isRegularFile = await stat(path).then(
+      (info) => info.isFile(),
+      () => false,
+    )
+    if (!isRegularFile) throw new Error('Missing SSH key or trusted known_hosts file')
+  }
   const ssh = sshConnection(config)
   const scp = sshConnection(config, true)
   // Discover incomplete first-time setup before spending time building or uploading.
@@ -389,8 +399,20 @@ export async function main(args = process.argv.slice(2)) {
     throw new Error('Provide a local VPS config with --config; see guides/vps-one-click.md')
   if (flags.bundle && !flags.deploy) throw new Error('--bundle requires --deploy')
   const path = resolve(flags.config)
+  const file = await open(path, 'r')
+  let content
+  try {
+    const info = await file.stat()
+    if (!info.isFile() || info.size > 16 * 1024)
+      throw new Error('VPS config must be a regular JSON file within 16 KiB')
+    content = await file.readFile()
+    if (content.byteLength > 16 * 1024)
+      throw new Error('VPS config must be a regular JSON file within 16 KiB')
+  } finally {
+    await file.close()
+  }
   const raw = await readJson(
-    new Response(await readFile(path), { headers: { 'Content-Type': 'application/json' } }),
+    new Response(content, { headers: { 'Content-Type': 'application/json' } }),
     { maxBytes: 16 * 1024 },
   )
   const config = validateVpsConfig(raw, dirname(path))

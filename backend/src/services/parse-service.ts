@@ -47,11 +47,14 @@ async function parseWithSignal(
   let resolvedUrl: URL
   try {
     resolvedUrl = await resolveSupportedUrl(sourceUrl, signal)
-    trace?.emit('resolve_complete', { outcome: 'success', durationMs: Date.now() - started })
+    trace?.emit('resolve_complete', {
+      outcome: 'success',
+      durationMs: Math.max(0, Date.now() - started),
+    })
   } catch (error) {
     trace?.emit('resolve_complete', {
       outcome: signal.aborted ? 'cancelled' : 'error',
-      durationMs: Date.now() - started,
+      durationMs: Math.max(0, Date.now() - started),
       code: errorCode(error),
     })
     throw error

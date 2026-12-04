@@ -47,8 +47,7 @@ export function journalArguments(config, now, namespace) {
     throw new Error('Invalid journal namespace')
   return [
     ...(namespace ? ['--namespace=' + namespace] : []),
-    '--unit',
-    config.unit,
+    '--unit=' + config.unit,
     '--since',
     '@' + Math.floor(now / 1000 - config.windowSeconds),
     '--until',
@@ -57,6 +56,56 @@ export function journalArguments(config, now, namespace) {
     '--no-pager',
     '--quiet',
   ]
+}
+
+const STALE_LOCK_MS = 5 * 60 * 1000
+
+function isProcessGone(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return error?.code === 'ESRCH'
+  }
+}
+
+async function acquireLock(lockPath) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const handle = await open(lockPath, 'wx', 0o600)
+      try {
+        await handle.writeFile(
+          JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }) + '\n',
+        )
+        await handle.sync()
+      } catch (error) {
+        try {
+          await handle.close()
+        } finally {
+          await unlink(lockPath).catch(() => {})
+        }
+        throw error
+      }
+      return handle
+    } catch (error) {
+      if (error?.code !== 'EEXIST' || attempt > 0) throw error
+      let stale
+      try {
+        const meta = await readJson(lockPath, 1024)
+        const startedAt = Date.parse(meta?.startedAt)
+        stale =
+          Number.isFinite(startedAt) &&
+          Date.now() - startedAt > STALE_LOCK_MS &&
+          isProcessGone(meta?.pid)
+      } catch {
+        stale = false
+      }
+      if (!stale) throw error
+      await unlink(lockPath).catch(() => {})
+    }
+  }
+  throw new Error('Unable to acquire monitor lock')
 }
 
 export async function collectJournal(config, now, namespace) {
@@ -95,7 +144,7 @@ export async function runMonitor({
   await mkdir(stateDirectory, { recursive: true, mode: 0o700 })
   await mkdir(lockDirectory, { recursive: true, mode: 0o700 })
   const lockPath = join(lockDirectory, 'monitor.lock')
-  const lock = await open(lockPath, 'wx', 0o600)
+  const lock = await acquireLock(lockPath)
   const fingerprint = createHash('sha256')
     .update(JSON.stringify([config, logFile ?? '', journalNamespace ?? '']))
     .digest('hex')
@@ -139,11 +188,18 @@ export async function runMonitor({
       logs = { ok: false, reason: 'collection_failed', versions: {} }
     }
     const observation = { at: sampledAt, health, logs }
+    // NTP 或虚拟机时钟回拨时重置告警状态，避免监控在时钟追平前永久卡死。
+    let clockReset = false
+    if (previous && sampledAt <= previous.at) {
+      previous = undefined
+      clockReset = true
+    }
     const { state, alerts } = advanceAlerts(previous, observation, config)
     const report = {
       event: 'monitor_observation',
       timestamp: new Date(sampledAt).toISOString(),
       windowSeconds: config.windowSeconds,
+      ...(clockReset ? { clockReset: true } : {}),
       health,
       logs,
       activeAlerts: Object.entries(state.rules)
@@ -154,8 +210,13 @@ export async function runMonitor({
     await atomicJson(snapshotPath, { schema: 1, fingerprint, state, report, alerts })
     return { report, alerts }
   } finally {
-    await lock.close()
-    await unlink(lockPath)
+    try {
+      await lock.close()
+    } finally {
+      await unlink(lockPath).catch((error) => {
+        if (error?.code !== 'ENOENT') throw error
+      })
+    }
   }
 }
 

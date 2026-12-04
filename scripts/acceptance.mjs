@@ -63,6 +63,14 @@ function sourceAddress(value, videoId) {
   return id === videoId
 }
 
+const TRAILING_PUNCTUATION = new Set('，。；！？、）】》」』),.;!?')
+function trimTrailingPunctuation(value) {
+  if (!value) return value
+  let end = value.length
+  while (end > 0 && TRAILING_PUNCTUATION.has(value[end - 1])) end -= 1
+  return value.slice(0, end)
+}
+
 export function validateSamples(manifest) {
   const samples = manifest?.samples
   if (!Array.isArray(samples) || samples.length < 3 || samples.length > 6)
@@ -78,9 +86,7 @@ export function validateSamples(manifest) {
       throw new Error(
         `请为每个样本填写真实分享链接或文案，长度不超过 ${MAX_PARSE_INPUT_LENGTH} 字符`,
       )
-    const inputUrl = sample.input
-      .match(/https?:\/\/[^\s<>"']+/i)?.[0]
-      .replace(/[，。；！？、）】》」』),.;!?]+$/g, '')
+    const inputUrl = trimTrailingPunctuation(sample.input.match(/https?:\/\/[^\s<>"']+/i)?.[0])
     if (!sourceAddress(inputUrl)) throw new Error('样本分享地址必须属于抖音 HTTPS 域名且不含凭据')
     const expected = sample.expected
     if (
@@ -434,11 +440,14 @@ export async function main(args = process.argv.slice(2)) {
   } catch {
     throw new Error('无法读取样本清单，请检查路径和 JSON 格式')
   }
+  const timeout = timeoutValue(flags.timeout)
+  const deadline = timeoutValue(flags.deadline, 120000, 600000)
+  if (deadline < timeout) throw new Error('整体期限 --deadline 不能小于单次超时 --timeout')
   const result = await runAcceptance({
     worker: flags.worker,
     manifest,
-    timeout: timeoutValue(flags.timeout),
-    deadline: timeoutValue(flags.deadline, 120000),
+    timeout,
+    deadline,
     dryRun: flags['dry-run'],
     parseOnly: flags['parse-only'],
   })

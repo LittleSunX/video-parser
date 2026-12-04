@@ -18,11 +18,17 @@ export const archiveLimits = {
 export const rollbackExitCodes = { rolled_back: 72, rollback_failed: 73 }
 const sha = (value) => typeof value === 'string' && /^[a-f\d]{40}$/i.test(value)
 const uuid = (value) =>
-  typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value)
-const timestamp = (value) =>
   typeof value === 'string' &&
-  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value) &&
-  Number.isFinite(Date.parse(value))
+  /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i.test(value)
+const timestamp = (value) => {
+  if (typeof value !== 'string') return false
+  const match = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z$/.exec(value)
+  if (!match) return false
+  const parsed = Date.parse(value)
+  if (!Number.isFinite(parsed)) return false
+  // 校验日期未发生日历滚动（如 2026-02-30 -> 2026-03-02）。
+  return new Date(parsed).toISOString().startsWith(match[1])
+}
 const decoder = new TextDecoder('utf-8', { fatal: true })
 const onceInstalled =
   '请先完成 VPS_DEPLOY.md 第 1–7 节的一次性安装，确认 current、配套产物与 video-parser 服务就绪'
@@ -310,14 +316,23 @@ async function lock(root) {
     await handle.writeFile(
       JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }) + '\n',
     )
+    await handle.sync()
   } catch (error) {
-    await handle.close()
-    await fs.unlink(path)
+    try {
+      await handle.close()
+    } finally {
+      await fs.unlink(path).catch(() => {})
+    }
     throw error
   }
   return async () => {
-    await handle.close()
-    await fs.unlink(path)
+    try {
+      await handle.close()
+    } finally {
+      await fs.unlink(path).catch((error) => {
+        if (error.code !== 'ENOENT') throw error
+      })
+    }
   }
 }
 
@@ -347,6 +362,12 @@ async function writeRecord(root, record) {
     const temporary = path + '.' + randomUUID() + '.tmp'
     try {
       await fs.writeFile(temporary, content, { flag: 'wx', mode: 0o600 })
+      const handle = await fs.open(temporary, 'r+')
+      try {
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
       await fs.rename(temporary, path)
     } finally {
       await fs.unlink(temporary).catch((error) => {
@@ -518,6 +539,7 @@ export async function applyRelease(args, overrides = {}) {
   const input = validateArguments(args)
   const deps = {
     root: '/opt/video-parser',
+    localHealthUrl: 'http://127.0.0.1:8787',
     service: systemService(),
     prepareMonitoring,
     fetchFn: globalThis.fetch,
@@ -537,8 +559,10 @@ export async function applyRelease(args, overrides = {}) {
   const releaseLock = await lock(root)
   let record,
     staging,
+    promotedRelease,
     monitoring,
-    mutationStarted = false
+    mutationStarted = false,
+    committed = false
   try {
     let previous, old
     try {
@@ -547,7 +571,8 @@ export async function applyRelease(args, overrides = {}) {
       if (dirname(previous) !== (await fs.realpath(join(root, 'releases')))) throw new Error()
       old = await installedVersions(previous)
       await deps.service.ensureInstalled()
-      await verify('http://127.0.0.1:8787', 'api/health', old, deps, args.signal)
+      if (!args.allowStopped)
+        await verify(deps.localHealthUrl, 'api/health', old, deps, args.signal)
     } catch {
       throw failure(onceInstalled, 'NOT_INSTALLED')
     }
@@ -580,6 +605,7 @@ export async function applyRelease(args, overrides = {}) {
     args.signal?.throwIfAborted()
     await fs.rename(staging, release)
     staging = undefined
+    promotedRelease = release
     mutationStarted = true
     await deps.service.stop()
     await monitoring?.install()
@@ -587,31 +613,43 @@ export async function applyRelease(args, overrides = {}) {
     await deps.switchCurrent(root, release)
     await deps.service.start()
     args.signal?.throwIfAborted()
-    await verify('http://127.0.0.1:8787', 'api/health', next, deps, args.signal)
+    await verify(deps.localHealthUrl, 'api/health', next, deps, args.signal)
     await verify(input.site, 'version.json', next, deps, args.signal)
     await verify(input.site, 'api/health', next, deps, args.signal)
     await monitoring?.verify(next.server.id)
-    args.signal?.throwIfAborted()
+    // 所有健康检查与监控首采已通过，新版本已正式上线；后续记录写入失败不应回滚线上健康服务。
+    committed = true
     record.status = 'succeeded'
     record.monitoring = monitoring ? 'verified' : 'unchanged'
     record.completedAt = new Date().toISOString()
-    await writeRecord(root, record)
+    try {
+      await writeRecord(root, record)
+    } catch {
+      record.recordWarning = 'write_failed'
+    }
     return { passed: true, ...record }
   } catch (error) {
-    if (record) {
+    if (record && !committed) {
       if (mutationStarted) {
         try {
           // Retry stop even if the first stop/start command failed partway through.
           await deps.service.stop().catch(() => {})
           let monitoringRestored = true
-          await monitoring?.rollback().catch(() => {
+          await monitoring?.rollback({ startTimer: false }).catch(() => {
             monitoringRestored = false
           })
           await deps.switchCurrent(root, record.previousRelease)
           await deps.service.start()
           const old = await installedVersions(record.previousRelease)
-          await verify('http://127.0.0.1:8787', 'api/health', old, deps)
+          await verify(deps.localHealthUrl, 'api/health', old, deps)
+          await monitoring?.resumeTimer?.().catch(() => {
+            monitoringRestored = false
+          })
           if (!monitoringRestored) throw new Error('Monitoring rollback failed', { cause: error })
+          // 清理本次失败事务创建的 release 目录，确保同一构建产物重试时不触发 RELEASE_EXISTS。
+          if (promotedRelease && promotedRelease !== record.previousRelease) {
+            await fs.rm(promotedRelease, { recursive: true, force: true }).catch(() => {})
+          }
           record.status = 'rolled_back'
         } catch {
           record.status = 'rollback_failed'
@@ -644,16 +682,23 @@ export async function applyRelease(args, overrides = {}) {
 export async function main(args = process.argv.slice(2)) {
   if (args.length === 1 && args[0] === '--help') {
     console.log(
-      '用法：sudo node apply-vps-release.mjs --archive release.tar.gz --sha256 <64hex> --site https://example.com --commit <40hex>\n仅更新已按 VPS_DEPLOY.md 配置的 Node + Nginx + systemd 单实例。',
+      '用法：sudo node apply-vps-release.mjs --archive release.tar.gz --sha256 <64hex> --site https://example.com --commit <40hex> [--allow-stopped]\n仅更新已按 VPS_DEPLOY.md 配置的 Node + Nginx + systemd 单实例。',
     )
     return
   }
   const values = {}
-  for (let index = 0; index < args.length; index += 2) {
-    const key = args[index].slice(2),
-      value = args[index + 1]
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index]
+    if (token === '--allow-stopped') {
+      values.allowStopped = true
+      continue
+    }
+    if (!token.startsWith('--'))
+      throw failure('发布参数无效；使用 --help 查看用法', 'INVALID_ARGUMENTS')
+    const key = token.slice(2)
+    const value = args[index + 1]
+    index += 1
     if (
-      !args[index].startsWith('--') ||
       !['archive', 'sha256', 'site', 'commit'].includes(key) ||
       Object.hasOwn(values, key) ||
       !value ||

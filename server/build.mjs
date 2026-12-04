@@ -48,8 +48,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     const { version } = await buildServer()
     console.info(JSON.stringify({ event: 'server_built', ...version }))
-  } catch {
-    console.error(JSON.stringify({ event: 'server_build_failed' }))
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'server_build_failed',
+        reason: error instanceof Error ? error.message : 'unknown',
+      }),
+    )
     process.exitCode = 1
   }
 }

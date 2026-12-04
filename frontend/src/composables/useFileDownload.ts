@@ -9,6 +9,12 @@ import {
   type DownloadBufferBudget,
 } from '../utils/download-buffer'
 import { createPreparedDownload } from '../utils/prepared-download'
+import {
+  createNativeDownloadRegistry,
+  formatDownloadProgress,
+  REPARSE_ERROR_CODES,
+  type DownloadState,
+} from '../utils/transfer-helpers'
 
 interface FileDownloadOptions {
   label: string
@@ -18,8 +24,6 @@ interface FileDownloadOptions {
   bufferBudget?: DownloadBufferBudget
   canStart?: () => boolean
 }
-
-type DownloadState = 'receiving' | 'handed-off' | 'fallback' | 'cancelled' | 'failed'
 
 /** 单文件优先直连，失败时回退一次代理，流式读取时更新进度。 */
 export function useFileDownload({
@@ -31,7 +35,7 @@ export function useFileDownload({
   canStart = () => true,
 }: FileDownloadOptions) {
   let activeController: AbortController | undefined
-  let nativeDispose: (() => void) | undefined
+  const nativeDownloads = createNativeDownloadRegistry()
   let nativeRequestNumber = 0
   let releaseBuffer: (() => void) | undefined
   const prepared = createPreparedDownload(() => bufferBudget.retain(owner, 0))
@@ -54,19 +58,18 @@ export function useFileDownload({
     saveAgain,
   })
 
-  function stop() {
+  function stop(clearNative = true) {
     activeController?.abort()
     activeController = undefined
     download.downloading = false
     releaseBuffer?.()
     releaseBuffer = undefined
     nativeRequestNumber++
-    nativeDispose?.()
-    nativeDispose = undefined
+    if (clearNative) nativeDownloads.clearAll()
   }
 
   function reset() {
-    stop()
+    stop(true)
     prepared.clear()
     bufferBudget.retain(owner, 0)
     download.status = ''
@@ -91,7 +94,12 @@ export function useFileDownload({
       showNotice('请先完成或取消当前下载任务')
       return
     }
-    reset()
+    stop(false)
+    prepared.clear()
+    bufferBudget.retain(owner, 0)
+    download.state = 'receiving'
+    download.progress = undefined
+    download.needsReparse = false
     releaseBuffer = release
     const controller = new AbortController()
     activeController = controller
@@ -104,12 +112,9 @@ export function useFileDownload({
         totalTimeoutMs: 0,
         onProgress(received: number, total?: number) {
           if (activeController !== controller) return
-          download.progress = total
-            ? Math.min(100, Math.round((received / total) * 100))
-            : undefined
-          download.status = total
-            ? '正在下载 ' + download.progress + '%'
-            : '已接收 ' + (received / 1024 / 1024).toFixed(1) + ' MB'
+          const { percent, message } = formatDownloadProgress(received, total)
+          download.progress = percent
+          download.status = message
         },
       }
       const fetchFromProxy = () =>
@@ -154,14 +159,19 @@ export function useFileDownload({
     } catch (error) {
       if (controller.signal.aborted || activeController !== controller) return
       download.state = 'failed'
-      download.needsReparse =
-        error instanceof MediaDownloadError && ['EXPIRED', 'INVALID_MEDIA'].includes(error.code)
-      download.status =
-        error instanceof MediaDownloadError && error.code === 'TOO_LARGE'
-          ? '文件较大，请使用浏览器下载。'
-          : error instanceof Error
-            ? error.message
-            : label + '下载失败，请重试。'
+      if (prepared.canSave.value) {
+        download.needsReparse = false
+        download.status = '文件已接收，未能发起保存，请点击再次保存。'
+      } else {
+        download.needsReparse =
+          error instanceof MediaDownloadError && ['EXPIRED', 'INVALID_MEDIA'].includes(error.code)
+        download.status =
+          error instanceof MediaDownloadError && error.code === 'TOO_LARGE'
+            ? '文件较大，请使用浏览器下载。'
+            : error instanceof MediaDownloadError
+              ? error.message
+              : label + '下载失败，请重试。'
+      }
       showNotice(download.status, 6000)
     } finally {
       release()
@@ -192,21 +202,25 @@ export function useFileDownload({
       showNotice('请先完成或取消当前下载任务')
       return
     }
-    reset()
+    stop(false)
+    prepared.clear()
+    bufferBudget.retain(owner, 0)
+    download.progress = undefined
+    download.needsReparse = false
     const requestNumber = ++nativeRequestNumber
     download.state = 'fallback'
     download.status = '已发起' + label + '下载，请查看浏览器下载列表。'
+    let dispose: (() => void) | undefined
     try {
-      nativeDispose = triggerDownload(target.url, target.filename, (error) => {
+      dispose = triggerDownload(target.url, target.filename, (error) => {
+        nativeDownloads.release(dispose)
         if (requestNumber !== nativeRequestNumber) return
-        nativeDispose = undefined
         download.state = 'failed'
         download.status = error.message
-        download.needsReparse = ['MEDIA_UNAVAILABLE', 'INVALID_URL', 'DOWNLOAD_FAILED'].includes(
-          error.code,
-        )
+        download.needsReparse = REPARSE_ERROR_CODES.has(error.code)
         showNotice(error.message, 6000)
       })
+      nativeDownloads.track(dispose)
       showNotice(download.status, 6000)
     } catch {
       download.state = 'failed'
@@ -215,9 +229,9 @@ export function useFileDownload({
     }
   }
 
-  window.addEventListener?.('pagehide', reset)
+  if (typeof window !== 'undefined') window.addEventListener?.('pagehide', reset)
   onScopeDispose(() => {
-    window.removeEventListener?.('pagehide', reset)
+    if (typeof window !== 'undefined') window.removeEventListener?.('pagehide', reset)
     reset()
   })
   return download

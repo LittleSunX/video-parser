@@ -1,14 +1,34 @@
 import type { VideoInfo } from '../types/video'
 import { sanitizeFilenamePart, truncateFilename } from '../../../shared/filename'
 import { isSafeHttpUrl } from '../../../shared/video-contract'
+import { apiBaseUrl } from './api-base'
+import { platformName } from './platform'
 
 export interface NativeDownloadError {
   code: string
   message: string
 }
 
-const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
 const filenameEncoder = new TextEncoder()
+
+/** 在非安全 HTTP 上下文（如局域网调试）中 crypto.randomUUID 不可用，降级为 getRandomValues 生成 v4 UUID。 */
+export function createErrorToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  const bytes = new Uint8Array(16)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256)
+    }
+  }
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
 
 export function buildVideoFilename(video: VideoInfo): string {
   return buildFilename(video, 'mp4')
@@ -57,10 +77,13 @@ export async function copyText(text: string): Promise<void> {
   textarea.style.pointerEvents = 'none'
 
   document.body.appendChild(textarea)
-  textarea.select()
-
-  const copied = document.execCommand('copy')
-  textarea.remove()
+  let copied: boolean
+  try {
+    textarea.select()
+    copied = document.execCommand('copy')
+  } finally {
+    textarea.remove()
+  }
 
   if (!copied) {
     throw new Error('复制失败，请手动复制')
@@ -95,7 +118,7 @@ export function triggerDownload(
   filename: string,
   onError: (error: NativeDownloadError) => void = () => {},
 ): () => void {
-  const token = crypto.randomUUID()
+  const token = createErrorToken()
   const downloadUrl = new URL(buildDownloadUrl(url, filename), window.location.href)
   downloadUrl.searchParams.set('errorToken', token)
   const frame = document.createElement('iframe')
@@ -114,6 +137,7 @@ export function triggerDownload(
       data.type !== 'video-parser-download-error' ||
       data.token !== token ||
       typeof data.message !== 'string' ||
+      !data.message.trim() ||
       data.message.length > 300 ||
       typeof data.code !== 'string' ||
       !/^[A-Z_]{1,64}$/.test(data.code)
@@ -145,7 +169,7 @@ function buildFilename(video: VideoInfo, extension: string, suffix?: string): st
   const cleanSuffix = suffix ? sanitizeFilenamePart(suffix, 32) : ''
   const tail = [safeId, cleanSuffix].filter(Boolean).join('_')
   const headParts = [
-    '抖音',
+    sanitizeFilenamePart(platformName(video.platform), 16) || '媒体',
     sanitizeFilenamePart(video.author ?? ''),
     sanitizeFilenamePart(video.title),
   ].filter(Boolean)
@@ -154,7 +178,11 @@ function buildFilename(video: VideoInfo, extension: string, suffix?: string): st
   const headBudget = Math.max(0, 255 - 5 - filenameEncoder.encode('_' + tail).byteLength)
   const { read } =
     head && headBudget ? filenameEncoder.encodeInto(head, new Uint8Array(headBudget)) : { read: 0 }
-  const prefix = head.slice(0, read).replace(/[_.\s]+$/g, '')
+  let end = read
+  while (end > 0 && (head[end - 1] === '_' || head[end - 1] === '.' || /\s/.test(head[end - 1]!))) {
+    end -= 1
+  }
+  const prefix = head.slice(0, end)
   const basename = prefix ? prefix + '_' + tail : tail
 
   return basename + '.' + extension

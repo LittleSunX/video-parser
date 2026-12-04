@@ -2,6 +2,8 @@
 Description=Video Parser Node API
 Wants=network-online.target
 After=network-online.target
+StartLimitIntervalSec=60s
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -16,10 +18,26 @@ RestartSec=3s
 KillSignal=SIGTERM
 KillMode=control-group
 TimeoutStopSec=25s
+MemoryMax=512M
+TasksMax=128
 NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
 ReadOnlyPaths=/opt/video-parser
 RestrictSUIDSGID=yes
 UMask=0077

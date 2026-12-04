@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import * as fs from 'node:fs/promises'
 import net from 'node:net'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { isMain } from './release-utils.mjs'
 
 const repository = fileURLToPath(new URL('../', import.meta.url))
 const execute = promisify(execFile)
@@ -59,6 +60,8 @@ export async function checkMonitoringSystemd({
     })
     assert.equal(info, undefined, 'Systemd test target already exists')
   }
+  const cleanupErrors = []
+  let primaryError = null
   try {
     for (const name of ['index.mjs', 'version.json', 'monitor.mjs']) {
       await fs.copyFile(join(repository, 'server/dist', name), join(directory, name))
@@ -134,22 +137,31 @@ LogNamespace=${namespace}
         namespaceCollection: 'passed',
       }),
     )
+  } catch (error) {
+    primaryError = error
   } finally {
-    await systemctl('stop', monitor, api).catch(() => {})
+    await systemctl('stop', monitor, api).catch((error) => cleanupErrors.push(error))
     for (const unit of [
       `systemd-journald@${namespace}.socket`,
       `systemd-journald-varlink@${namespace}.socket`,
       `systemd-journald@${namespace}.service`,
     ])
       await systemctl('stop', unit).catch(() => {})
-    for (const path of cleanup) await fs.rm(path, { recursive: true, force: true })
-    await fs.rm(directory, { recursive: true, force: true })
-    await systemctl('daemon-reload')
+    for (const path of cleanup)
+      await fs
+        .rm(path, { recursive: true, force: true })
+        .catch((error) => cleanupErrors.push(error))
+    await fs
+      .rm(directory, { recursive: true, force: true })
+      .catch((error) => cleanupErrors.push(error))
+    await systemctl('daemon-reload').catch((error) => cleanupErrors.push(error))
     await systemctl('reset-failed', monitor, api).catch(() => {})
   }
+  if (primaryError) throw primaryError
+  if (cleanupErrors.length) throw cleanupErrors[0]
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   checkMonitoringSystemd().catch((error) => {
     console.error(error.message)
     process.exitCode = 1

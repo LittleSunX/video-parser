@@ -38,7 +38,7 @@ export async function observeLogs(
     }
     let group = groups.get(record.version)
     if (!group) group = createLogSummary({ maxRequests })
-    if (!group.add(JSON.stringify(record))) {
+    if (!group.add(record)) {
       ignored++
       return
     }

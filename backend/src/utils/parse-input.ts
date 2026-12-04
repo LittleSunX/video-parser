@@ -7,6 +7,7 @@ export async function readParseInput(request: Request): Promise<string> {
     throw new AppError('INVALID_CONTENT_TYPE', '请使用 JSON 或表单格式提交分享链接', 415)
   }
   if (Number(request.headers.get('Content-Length')) > MAX_PARSE_BODY_BYTES) {
+    void request.body?.cancel().catch(() => {})
     throw new AppError('INPUT_TOO_LARGE', '输入内容过长，请只粘贴作品分享链接', 413)
   }
   if (!request.body) throw new AppError('INVALID_INPUT', '请输入作品分享链接')
@@ -14,19 +15,27 @@ export async function readParseInput(request: Request): Promise<string> {
   const decoder = new TextDecoder()
   let text = ''
   let size = 0
+  let complete = false
   try {
     while (true) {
       const { done, value } = await reader.read()
-      if (done) break
+      if (done) {
+        complete = true
+        break
+      }
       size += value.byteLength
       if (size > MAX_PARSE_BODY_BYTES) {
-        await reader.cancel()
         throw new AppError('INPUT_TOO_LARGE', '输入内容过长，请只粘贴作品分享链接', 413)
       }
       text += decoder.decode(value, { stream: true })
     }
     text += decoder.decode()
+  } catch (error) {
+    if (error instanceof AppError) throw error
+    if (request.signal.aborted) throw new AppError('REQUEST_CANCELLED', '解析已取消', 499)
+    throw new AppError('INVALID_INPUT', '请求读取中断，请重试', 400)
   } finally {
+    if (!complete) void reader.cancel().catch(() => {})
     reader.releaseLock()
   }
   let input: unknown

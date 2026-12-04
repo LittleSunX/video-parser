@@ -3,16 +3,36 @@ type MediaRange = { valid: true; length?: number } | { valid: false }
 
 /** 全量下载的 206 必须可证明覆盖完整文件。 */
 export function validateFullMediaRange(response: MediaResponse): MediaRange {
-  return validateMediaRange(response, true)
+  return validateMediaRange(response, true, false)
 }
 
 /** 续传只需要验证返回的字节范围，允许上游不知道文件总长。 */
 export function validatePartialMediaRange(response: MediaResponse): MediaRange {
-  return validateMediaRange(response, false)
+  return validateMediaRange(response, false, false)
 }
 
-function validateMediaRange(response: MediaResponse, requireFull: boolean): MediaRange {
-  if (response.status !== 206) return { valid: true }
+/** 服务端代理可读取全部响应头：对 200 也严格校验 Content-Length 格式并核对完整字节数。 */
+export function validateProxyMediaRange(response: MediaResponse, partial: boolean): MediaRange {
+  return validateMediaRange(response, !partial, true)
+}
+
+function validateMediaRange(
+  response: MediaResponse,
+  requireFull: boolean,
+  strictFullLength: boolean,
+): MediaRange {
+  if (response.status !== 206) {
+    if (!strictFullLength) return { valid: true }
+    const lengthHeader = response.headers.get('Content-Length')
+    if (lengthHeader === null) return { valid: true }
+    const trimmed = lengthHeader.trim()
+    if (!/^\d+$/.test(trimmed)) return { valid: false }
+    const parsed = Number(trimmed)
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) return { valid: false }
+    const encoding = response.headers.get('Content-Encoding')?.trim().toLowerCase()
+    if (encoding && encoding !== 'identity') return { valid: false }
+    return { valid: true, length: parsed }
+  }
   const range = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(
     response.headers.get('Content-Range')?.trim() ?? '',
   )

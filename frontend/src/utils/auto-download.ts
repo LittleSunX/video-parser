@@ -154,7 +154,10 @@ async function fetchSingleMediaBlob(
       throw new MediaDownloadError('TOO_LARGE', '文件超过当前打包上限，请逐项下载')
     let reservation = beforeRead?.(total)
     reader = response.body.getReader()
-    const chunks: BlobPart[] = []
+    const compactThresholdBytes = 4 * 1024 * 1024
+    const blobs: BlobPart[] = []
+    let pendingChunks: BlobPart[] = []
+    let pendingBytes = 0
     let received = 0
     while (true) {
       resetIdleTimer(readTimeoutMs)
@@ -172,13 +175,20 @@ async function fetchSingleMediaBlob(
         controller.signal.throwIfAborted()
         reservation = undefined
       }
-      chunks.push(new Uint8Array(value).buffer)
+      pendingChunks.push(new Uint8Array(value).buffer)
+      pendingBytes += value.byteLength
+      if (pendingBytes >= compactThresholdBytes) {
+        blobs.push(new Blob(pendingChunks))
+        pendingChunks = []
+        pendingBytes = 0
+      }
       onProgress(received, total)
     }
     if (!received) throw new MediaDownloadError('INVALID_MEDIA', '媒体内容为空，请重新解析')
     if (rangeLength !== undefined && received !== rangeLength) throw incompleteMedia()
     signal.throwIfAborted()
-    return new Blob(chunks, { type: contentType || 'application/octet-stream' })
+    if (pendingChunks.length) blobs.push(...pendingChunks)
+    return new Blob(blobs, { type: contentType || 'application/octet-stream' })
   } catch (error) {
     signal.throwIfAborted()
     if (controller.signal.aborted) throw controller.signal.reason

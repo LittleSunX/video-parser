@@ -39,7 +39,7 @@ export async function main(args = process.argv.slice(2)) {
   const plan = releasePlan(gitState(), { deploy: flags.deploy, dryRun: flags['dry-run'] })
   report({ ...plan, command: 'wrangler ' + plan.args.join(' ') })
   if (!flags.deploy && !flags['dry-run']) return
-  const require = createRequire(import.meta.url)
+  const require = createRequire(new URL('../worker/package.json', import.meta.url))
   let binary
   try {
     binary = join(dirname(require.resolve('wrangler/package.json')), 'bin', 'wrangler.js')

@@ -1,14 +1,14 @@
 import type { VideoInfo } from '../../types/video'
 
 export interface DouyinItem {
-  aweme_id?: string
-  desc?: string
-  duration?: number
+  aweme_id?: unknown
+  desc?: unknown
+  duration?: unknown
   author?: {
-    nickname?: string
+    nickname?: unknown
   }
   video?: {
-    duration?: number
+    duration?: unknown
     bit_rate?: unknown
     play_addr?: unknown
     play_addr_h264?: unknown
@@ -24,7 +24,7 @@ export interface DouyinItem {
     image_list?: unknown[]
   }
   music?: {
-    title?: string
+    title?: unknown
     play_url?: unknown
   }
 }

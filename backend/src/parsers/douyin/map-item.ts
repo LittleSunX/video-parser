@@ -5,12 +5,12 @@ import type { DouyinItem, ParsedMediaResult } from './types'
 import { normalizeAwemeId } from './items'
 import { extractImageLists } from './images'
 import { selectBestBitRateStream, toVideoStreamCandidate } from './streams'
-import { extractFirstUrl, normalizeUrl, normalizeText, readNumber, toPlayableUrl } from './text'
+import { extractFirstUrl, readNumber, readText, toPlayableUrl } from './text'
 
 function optionalHttpUrl(value: string | undefined): string | undefined {
   if (!value) return undefined
-  const normalized = normalizeUrl(value).trim()
-  return isSafeHttpUrl(normalized) ? normalized : undefined
+  const trimmed = value.trim()
+  return isSafeHttpUrl(trimmed) ? trimmed : undefined
 }
 
 export function mapItemToVideoInfo(
@@ -31,9 +31,9 @@ export function mapItemToVideoInfo(
     item.image_list,
   ])
   const video = item.video ?? {}
-  const author = item.author?.nickname ? normalizeText(item.author.nickname) : ''
+  const author = readText(item.author?.nickname)
   const musicUrl = optionalHttpUrl(extractFirstUrl(item.music?.play_url))
-  const musicTitle = item.music?.title ? normalizeText(item.music.title) : ''
+  const musicTitle = readText(item.music?.title)
   const cover = optionalHttpUrl(
     (imageAssets[0]?.url || undefined) ??
       extractFirstUrl(video.origin_cover) ??
@@ -47,7 +47,7 @@ export function mapItemToVideoInfo(
       mediaType: 'image',
       videoId: itemId ?? fallbackVideoId,
       sourceUrl: sourceUrl.toString(),
-      title: normalizeText(item.desc || '抖音图文'),
+      title: readText(item.desc) || '抖音图文',
       ...(author ? { author } : {}),
       ...(cover ? { cover } : {}),
       images: imageAssets,
@@ -65,7 +65,7 @@ export function mapItemToVideoInfo(
     [video.play_addr, video.play_addr_h264, video.download_addr]
       .map((play_addr) => toVideoStreamCandidate({ play_addr }))
       .find((candidate) => candidate !== undefined)
-  const rawVideoUrl = selectedStream?.url ? normalizeUrl(selectedStream.url).trim() : ''
+  const rawVideoUrl = selectedStream?.url ? selectedStream.url.trim() : ''
   const playableUrl = rawVideoUrl ? toPlayableUrl(rawVideoUrl) : ''
 
   if (!isSafeHttpUrl(playableUrl)) {
@@ -82,7 +82,7 @@ export function mapItemToVideoInfo(
   // 仅使用所选码率流的大小；变换播放地址后不沿用原文件大小。
   const videoSize =
     bestBitRateStream &&
-    playableUrl === normalizeUrl(bestBitRateStream.url).trim() &&
+    playableUrl === bestBitRateStream.url.trim() &&
     Number.isSafeInteger(bestBitRateStream.fileSize) &&
     bestBitRateStream.fileSize > 0
       ? bestBitRateStream.fileSize
@@ -96,7 +96,7 @@ export function mapItemToVideoInfo(
       mediaType: 'video',
       videoId: itemId ?? fallbackVideoId,
       sourceUrl: sourceUrl.toString(),
-      title: normalizeText(item.desc || '抖音视频'),
+      title: readText(item.desc) || '抖音视频',
       ...(author ? { author } : {}),
       ...(cover ? { cover } : {}),
       ...(duration ? { duration } : {}),

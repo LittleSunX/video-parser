@@ -1,5 +1,5 @@
-import type { VideoInfo } from '../types/video'
-import { readVideoPayload } from './response'
+import type { ValidatedVideoInfo } from '../types/video'
+import { readVideoPayload, throwVideoErrorPayload } from './response'
 import { ParseError } from './parse-error'
 
 const MAX_FRAME_LENGTH = 2 * 1024 * 1024
@@ -11,8 +11,8 @@ const protocolError = () =>
 export async function readParseStream(
   response: Response,
   signal?: AbortSignal,
-  onPreview?: (video: VideoInfo) => void,
-): Promise<VideoInfo> {
+  onPreview?: (video: ValidatedVideoInfo) => void,
+): Promise<ValidatedVideoInfo> {
   if (!response.ok || !response.body) throw protocolError()
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -21,7 +21,7 @@ export async function readParseStream(
   const cancel = () => void reader.cancel().catch(() => {})
   signal?.addEventListener('abort', cancel, { once: true })
 
-  function readFrame(line: string): VideoInfo | undefined {
+  function readFrame(line: string): ValidatedVideoInfo | undefined {
     if (!line.trim()) return
     if (line.length > MAX_FRAME_LENGTH) throw protocolError()
     let event: Record<string, unknown>
@@ -32,8 +32,7 @@ export async function readParseStream(
     }
     if (!event || typeof event !== 'object') throw protocolError()
     if (event.type === 'error') {
-      readVideoPayload({ success: false, error: event.error }, response)
-      throw protocolError()
+      throwVideoErrorPayload(event.error, response)
     }
     if (event.type !== 'preview' && event.type !== 'result') throw protocolError()
     const video = readVideoPayload({ success: true, data: event.data }, response)

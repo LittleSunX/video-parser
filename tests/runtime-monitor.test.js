@@ -228,8 +228,7 @@ test.each([
 
 test('journal uses an argument array with explicit unit and a bounded time window', () => {
   expect(journalArguments(monitorConfig(), now)).toEqual([
-    '--unit',
-    'video-parser.service',
+    '--unit=video-parser.service',
     '--since',
     '@1793951400',
     '--until',

@@ -15,11 +15,12 @@ export function useElementVisibility(target: Readonly<Ref<HTMLElement | undefine
           for (let index = entries.length - 1; index >= 0; index--) {
             const entry = entries[index]
             if (entry.target !== element) continue
-            visible.value = entry.isIntersecting && entry.intersectionRatio >= 1
+            // 125%/150% DPI 缩放下完全可见元素的交叉比例可能是 0.996，放宽至 0.95 避免误判。
+            visible.value = entry.isIntersecting && entry.intersectionRatio >= 0.95
             break
           }
         },
-        { threshold: [0, 1] },
+        { threshold: [0, 0.95, 1] },
       )
       observer.observe(element)
       onCleanup(() => {

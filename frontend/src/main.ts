@@ -1,8 +1,9 @@
+import { rawApiBaseUrl } from './utils/api-base'
+
 // 利用用户粘贴文案前的时间建立 API 连接；不提前提交解析请求。
-const apiBaseUrl = import.meta.env.VITE_API_BASE_URL
-if (apiBaseUrl) {
+if (rawApiBaseUrl) {
   try {
-    const apiOrigin = new URL(apiBaseUrl, window.location.href)
+    const apiOrigin = new URL(rawApiBaseUrl, window.location.href)
     if (apiOrigin.protocol === 'https:' && apiOrigin.origin !== window.location.origin) {
       const connection = document.createElement('link')
       connection.rel = 'preconnect'

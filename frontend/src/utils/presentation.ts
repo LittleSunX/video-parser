@@ -1,5 +1,5 @@
 import type { VideoInfo } from '../types/video'
-import { imageDownloadTargets } from '../composables/useMediaDownloads'
+import { imageDownloadTargets } from './image-download-targets'
 
 /** 只拆出明确的标签；保留标题正文及标签之后的普通文字。 */
 export function presentTitle(title: string) {

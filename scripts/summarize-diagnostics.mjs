@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs'
 import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
+import { isMain } from './release-utils.mjs'
 import { summarizeStream } from './diagnostics-summary.mjs'
 export { createLogSummary, summarizeStream } from './diagnostics-summary.mjs'
 
@@ -24,7 +24,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isMain(import.meta.url)) {
   main().catch(() => {
     console.error('Unable to summarize diagnostics; check arguments, file access and size limits.')
     process.exitCode = 1
