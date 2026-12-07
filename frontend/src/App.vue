@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { isSafeHttpUrl } from '../../shared/video-contract'
 import { formatDuration } from './utils/duration'
+import { imageDownloadLabel, imageDownloadTargets } from './utils/image-download-targets'
 import { formatFileSize, imageSaveSummary, presentTitle } from './utils/presentation'
 import { platformName } from './utils/platform'
 import { useVideoPage } from './composables/useVideoPage'
@@ -24,6 +25,9 @@ const {
   errorDiagnostics,
   copyingProblemInfo,
   copyProblemInfo,
+  canCopyCaption,
+  captionCopied,
+  handleCopyCaption,
   video,
   previewing,
   notice,
@@ -84,6 +88,7 @@ const {
 } = useVideoPage()
 
 const selectedIndex = ref(0)
+const selectedIndices = ref<number[]>([])
 const saveMode = ref<'motion' | 'stills'>('motion')
 const editingInput = ref(false)
 const formComponent = ref<InstanceType<typeof ShareLinkForm>>()
@@ -105,12 +110,31 @@ const safeSourceUrl = computed(() => {
 const saveControlsDisabled = computed(
   () => loading.value || bufferBusy.value || batchDownloading.value || pendingBatch.value,
 )
-const saveCount = computed(() =>
-  saveMode.value === 'motion' ? preferredDownloadCount.value : originalDownloadCount.value,
+const hasCustomSelection = computed(() => selectedIndices.value.length > 0)
+const selectedIndexSet = computed(() =>
+  hasCustomSelection.value ? new Set(selectedIndices.value) : undefined,
 )
-const saveSummary = computed(() => imageSaveSummary(video.value, saveMode.value === 'motion'))
+const selectedTargets = computed(() =>
+  hasCustomSelection.value
+    ? imageDownloadTargets(video.value, saveMode.value === 'motion', selectedIndexSet.value)
+    : [],
+)
+const saveCount = computed(() => {
+  if (hasCustomSelection.value) return selectedTargets.value.length
+  return saveMode.value === 'motion' ? preferredDownloadCount.value : originalDownloadCount.value
+})
+const saveSummary = computed(() => {
+  const summary = imageSaveSummary(video.value, saveMode.value === 'motion', selectedIndexSet.value)
+  if (!summary) return ''
+  return hasCustomSelection.value ? `已选 ${summary}` : summary
+})
 const saveLabel = computed(() => {
   if (batchDownloading.value) return '正在准备文件…'
+  if (hasCustomSelection.value) {
+    return saveCount.value > 1
+      ? `打包下载已选（${saveCount.value} 项）`
+      : imageDownloadLabel(selectedTargets.value)
+  }
   if (saveCount.value > 1) return '打包下载全部'
   return saveMode.value === 'motion' ? preferredDownloadLabel.value : originalDownloadLabel.value
 })
@@ -183,6 +207,7 @@ watch(
   () => video.value?.videoId,
   () => {
     selectedIndex.value = 0
+    selectedIndices.value = []
     saveMode.value = 'motion'
   },
 )
@@ -190,6 +215,9 @@ watch(
   () => video.value?.images?.length ?? 0,
   (length) => {
     selectedIndex.value = Math.max(0, Math.min(selectedIndex.value, length - 1))
+    if (selectedIndices.value.length) {
+      selectedIndices.value = selectedIndices.value.filter((index) => index >= 0 && index < length)
+    }
   },
 )
 
@@ -198,7 +226,13 @@ async function onPaste() {
   if (started === false) formComponent.value?.focusInput()
 }
 function saveAll() {
-  return saveMode.value === 'motion' ? handleDownloadAllPreferred() : handleDownloadAllOriginals()
+  const subset = hasCustomSelection.value ? selectedIndices.value : undefined
+  return saveMode.value === 'motion'
+    ? handleDownloadAllPreferred(subset)
+    : handleDownloadAllOriginals(subset)
+}
+function clearSelectedIndices() {
+  selectedIndices.value = []
 }
 </script>
 
@@ -267,11 +301,13 @@ function saveAll() {
         v-if="video.mediaType === 'image' && video.images?.length"
         :key="video.videoId"
         v-model:selected-index="selectedIndex"
+        v-model:selected-indices="selectedIndices"
         :images="video.images"
         :title="title.text"
         :download-disabled="saveControlsDisabled"
         @save="handleDownloadImage"
         @save-live="handleDownloadLivePhoto"
+        @save-selected="saveAll"
       />
       <VideoPreview
         v-else
@@ -293,7 +329,19 @@ function saveAll() {
         </div>
         <div class="work-heading">
           <WorkTitle :text="title.text" />
-          <p v-if="video.author" class="author">@ {{ video.author }}</p>
+          <div v-if="video.author || canCopyCaption" class="work-byline">
+            <p v-if="video.author" class="author">@ {{ video.author }}</p>
+            <button
+              v-if="canCopyCaption"
+              type="button"
+              class="copy-caption-button"
+              aria-label="复制作品文案"
+              @click="handleCopyCaption"
+            >
+              <AppIcon :name="captionCopied ? 'check' : 'copy'" />
+              <span>{{ captionCopied ? '已复制' : '复制文案' }}</span>
+            </button>
+          </div>
         </div>
         <div v-if="title.tags.length" class="work-tags">
           <span v-for="tag in title.tags" :key="tag">{{ tag }}</span>
@@ -311,9 +359,24 @@ function saveAll() {
           class="save-options image-save-options"
           tabindex="-1"
         >
-          <span class="section-label">{{
-            (video.images?.length ?? 0) > 1 ? '整组保存' : '保存格式'
-          }}</span>
+          <div class="section-header">
+            <span class="section-label">{{
+              hasCustomSelection
+                ? `已选保存（${selectedIndices.length} 项）`
+                : (video.images?.length ?? 0) > 1
+                  ? '整组保存'
+                  : '保存格式'
+            }}</span>
+            <button
+              v-if="hasCustomSelection"
+              type="button"
+              class="text-button clear-selection-button"
+              :disabled="saveControlsDisabled"
+              @click="clearSelectedIndices"
+            >
+              清除已选
+            </button>
+          </div>
           <div
             v-if="livePhotoCount > 0"
             class="format-switch"

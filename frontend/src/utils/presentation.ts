@@ -18,8 +18,12 @@ export function formatFileSize(bytes?: number): string {
   return (megabytes >= 100 ? Math.round(megabytes).toString() : megabytes.toFixed(1)) + ' MB'
 }
 
-export function imageSaveSummary(video: VideoInfo | null, preferLive: boolean) {
-  const targets = imageDownloadTargets(video, preferLive)
+export function imageSaveSummary(
+  video: VideoInfo | null,
+  preferLive: boolean,
+  selectedIndices?: ReadonlySet<number>,
+) {
+  const targets = imageDownloadTargets(video, preferLive, selectedIndices)
   const live = targets.filter((target) => target.live).length
   const stills = targets.length - live
   return [

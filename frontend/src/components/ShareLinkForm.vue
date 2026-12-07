@@ -22,24 +22,46 @@ const emit = defineEmits<{
 }>()
 
 const inputElement = ref<HTMLTextAreaElement>()
+let resizeObserver: ResizeObserver | undefined
+let lastWidth = 0
 
 function resizeInput() {
   const element = inputElement.value
   if (!element) return
-  element.style.height = 'auto'
-  element.style.height = Math.min(126, element.scrollHeight) + 'px'
+  element.style.height = '0px'
+  const contentHeight = element.scrollHeight
+  const clampedHeight = Math.min(126, Math.max(42, contentHeight))
+  element.style.height = clampedHeight + 'px'
+  element.style.overflowY = contentHeight > 126 ? 'auto' : 'hidden'
 }
 
 watch(
-  () => props.modelValue,
+  () => [props.modelValue, props.loading] as const,
   async () => {
     await nextTick()
     resizeInput()
   },
 )
 
-onMounted(() => window.addEventListener('resize', resizeInput))
-onBeforeUnmount(() => window.removeEventListener('resize', resizeInput))
+onMounted(() => {
+  resizeInput()
+  window.addEventListener('resize', resizeInput)
+  if (typeof ResizeObserver !== 'undefined' && inputElement.value) {
+    lastWidth = inputElement.value.clientWidth
+    resizeObserver = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0
+      if (Math.abs(width - lastWidth) >= 1) {
+        lastWidth = width
+        resizeInput()
+      }
+    })
+    resizeObserver.observe(inputElement.value)
+  }
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', resizeInput)
+  resizeObserver?.disconnect()
+})
 
 function onInput(event: Event) {
   emit('update:modelValue', (event.target as HTMLTextAreaElement).value)
