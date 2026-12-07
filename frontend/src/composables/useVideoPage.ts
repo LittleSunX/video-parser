@@ -18,6 +18,9 @@ export function useVideoPage() {
   const errorDiagnostics = shallowRef<ParseDiagnostics>()
   const copyingProblemInfo = ref(false)
   let copyRequestNumber = 0
+  const captionCopied = ref(false)
+  let captionCopyRequestNumber = 0
+  let captionCopiedTimer: ReturnType<typeof setTimeout> | undefined
   const pasting = ref(false)
   let pasteRequestNumber = 0
   function cancelPaste() {
@@ -43,6 +46,7 @@ export function useVideoPage() {
   let parseController: AbortController | undefined
   const canSubmit = computed(() => input.value.trim().length > 0 && !loading.value)
   const canPaste = computed(() => !input.value && !loading.value && canReadClipboard())
+  const canCopyCaption = computed(() => !!(video.value?.title && video.value.title.trim()))
   const livePhotoCount = computed(
     () => video.value?.images?.filter((image) => !!image.livePhotoUrl).length ?? 0,
   )
@@ -84,6 +88,7 @@ export function useVideoPage() {
 
     cancelPaste()
     resetProblemInfo()
+    resetCaptionCopied()
     const started = performance.now()
     stopBatchDownload()
     resetVideoDownload()
@@ -163,6 +168,7 @@ export function useVideoPage() {
   function handleClear() {
     cancelPaste()
     resetProblemInfo()
+    resetCaptionCopied()
     parseController?.abort()
     parseController = undefined
     loading.value = false
@@ -182,6 +188,32 @@ export function useVideoPage() {
     copyRequestNumber++
     errorDiagnostics.value = undefined
     copyingProblemInfo.value = false
+  }
+
+  function resetCaptionCopied() {
+    captionCopyRequestNumber++
+    clearTimeout(captionCopiedTimer)
+    captionCopiedTimer = undefined
+    captionCopied.value = false
+  }
+
+  async function handleCopyCaption() {
+    const caption = video.value?.title?.trim()
+    if (!caption) return
+    const requestNumber = ++captionCopyRequestNumber
+    try {
+      await copyText(caption)
+      if (requestNumber !== captionCopyRequestNumber || video.value?.title?.trim() !== caption)
+        return
+      captionCopied.value = true
+      clearTimeout(captionCopiedTimer)
+      captionCopiedTimer = setTimeout(() => {
+        if (requestNumber === captionCopyRequestNumber) captionCopied.value = false
+      }, 2000)
+      showNotice('作品文案已复制')
+    } catch {
+      if (requestNumber === captionCopyRequestNumber) showNotice('复制失败，请手动选中复制', 5000)
+    }
   }
 
   async function copyProblemInfo() {
@@ -232,6 +264,7 @@ export function useVideoPage() {
   onScopeDispose(() => {
     cancelPaste()
     resetProblemInfo()
+    resetCaptionCopied()
     parseController?.abort()
     parseController = undefined
   })
@@ -245,6 +278,9 @@ export function useVideoPage() {
     errorDiagnostics,
     copyingProblemInfo,
     copyProblemInfo,
+    canCopyCaption,
+    captionCopied,
+    handleCopyCaption,
     video,
     previewing,
     notice,

@@ -68,6 +68,7 @@ export function useBatchDownload({
   let batchSession: BatchSession | undefined
   let batchKey = ''
   let batchPreferLive = true
+  let batchSelectedIndices: number[] | undefined
   let batchController: AbortController | undefined
   let releaseBatchBuffer: (() => void) | undefined
   let batchExpiry: ReturnType<typeof setTimeout> | undefined
@@ -110,16 +111,30 @@ export function useBatchDownload({
     if (batchSession) clearBatchSession(batchSession)
     batchSession = undefined
     batchKey = ''
+    batchSelectedIndices = undefined
     phase.value = { kind: 'idle' }
     batchItems.value = []
     batchHasCache.value = false
   }
 
-  async function handleBatchDownload(preferLive: boolean) {
+  async function handleBatchDownload(preferLive: boolean, selectedIndices?: readonly number[]) {
     if (batchDownloading.value) return
     const current = video.value
     if (!current?.images?.length) return
-    const targets = imageDownloadTargets(current, preferLive)
+    const normalizedSelection = selectedIndices?.length
+      ? [
+          ...new Set(
+            selectedIndices.filter(
+              (index) => Number.isInteger(index) && index >= 0 && index < current.images!.length,
+            ),
+          ),
+        ].sort((a, b) => a - b)
+      : undefined
+    const selectionSet = normalizedSelection?.length ? new Set(normalizedSelection) : undefined
+    const allTargets = imageDownloadTargets(current, preferLive)
+    const targets = selectionSet
+      ? imageDownloadTargets(current, preferLive, selectionSet)
+      : allTargets
     if (!targets.length) return
     if (targets.length === 1) {
       const target = targets[0]!
@@ -152,6 +167,7 @@ export function useBatchDownload({
     )
     releaseBatchBuffer = release
     batchPreferLive = preferLive
+    batchSelectedIndices = normalizedSelection
     batchItems.value = session.items.map((item) => ({ ...item }))
     batchProgress.value = '正在获取未完成的文件…'
     const controller = new AbortController()
@@ -160,9 +176,11 @@ export function useBatchDownload({
     try {
       const safeId = sanitizeFilenamePart(current.videoId, 64) || 'archive'
       const prefix = sanitizeFilenamePart(platformName(current.platform), 16) || '媒体'
+      const partialTag =
+        selectionSet && targets.length < allTargets.length ? `_已选${targets.length}项` : ''
       await downloadMediaArchive(
         jobs,
-        `${prefix}_${safeId}_${preferLive ? '动态优先' : '原图'}.zip`,
+        `${prefix}_${safeId}${partialTag}_${preferLive ? '动态优先' : '原图'}.zip`,
         controller.signal,
         (message) => {
           if (batchController === controller) batchProgress.value = message
@@ -253,16 +271,16 @@ export function useBatchDownload({
   }
 
   function continueBatchDownload() {
-    if (batchCanContinue.value) return handleBatchDownload(batchPreferLive)
+    if (batchCanContinue.value) return handleBatchDownload(batchPreferLive, batchSelectedIndices)
   }
 
   function retryBatchDownload() {
-    if (batchCanRetry.value) return handleBatchDownload(batchPreferLive)
+    if (batchCanRetry.value) return handleBatchDownload(batchPreferLive, batchSelectedIndices)
   }
 
-  window.addEventListener?.('pagehide', stopBatchDownload)
+  if (typeof window !== 'undefined') window.addEventListener?.('pagehide', stopBatchDownload)
   onScopeDispose(() => {
-    window.removeEventListener?.('pagehide', stopBatchDownload)
+    if (typeof window !== 'undefined') window.removeEventListener?.('pagehide', stopBatchDownload)
     stopBatchDownload()
   })
   return {
@@ -282,8 +300,10 @@ export function useBatchDownload({
     saveBatchPart,
     continueBatchDownload,
     retryBatchDownload,
-    handleDownloadAllPreferred: () => handleBatchDownload(true),
-    handleDownloadAllOriginals: () => handleBatchDownload(false),
+    handleDownloadAllPreferred: (selectedIndices?: readonly number[]) =>
+      handleBatchDownload(true, selectedIndices),
+    handleDownloadAllOriginals: (selectedIndices?: readonly number[]) =>
+      handleBatchDownload(false, selectedIndices),
     stopBatchDownload,
   }
 }

@@ -135,7 +135,24 @@ p {
   background: transparent;
   padding: 9px 0;
   resize: none;
+  overflow-x: hidden;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: #cbd0d6 transparent;
   font-size: 14px;
+}
+.input-row textarea::-webkit-scrollbar {
+  width: 4px;
+}
+.input-row textarea::-webkit-scrollbar-track {
+  background: transparent;
+}
+.input-row textarea::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #cbd0d6;
+}
+.input-row textarea::-webkit-scrollbar-button {
+  display: none;
 }
 .input-row textarea:focus-visible {
   outline: 0;

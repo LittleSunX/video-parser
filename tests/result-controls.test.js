@@ -103,6 +103,13 @@ test('image gallery uses no-referrer on images, role=group for switches, and avo
   expect(html).toContain('<span class="expand-button icon-button" aria-hidden="true">')
 })
 
+test('app template exposes caption copy action and selective save controls', () => {
+  const app = readFileSync(new URL('../frontend/src/App.vue', import.meta.url), 'utf8')
+  expect(app).toContain('aria-label="复制作品文案"')
+  expect(app).toContain('@save-selected="saveAll"')
+  expect(app).toContain('v-model:selected-indices="selectedIndices"')
+})
+
 test('the sidebar no longer duplicates item saves, while the parser form stays directly accessible', async () => {
   const app = readFileSync(new URL('../frontend/src/App.vue', import.meta.url), 'utf8')
   expect(app.includes('class="current-save"')).toBe(false)

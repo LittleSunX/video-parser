@@ -1,7 +1,12 @@
 import type { VideoInfo } from '../types/video'
 
-export function imageDownloadTargets(video: VideoInfo | null, preferLive: boolean) {
+export function imageDownloadTargets(
+  video: VideoInfo | null,
+  preferLive: boolean,
+  selectedIndices?: ReadonlySet<number>,
+) {
   return (video?.images ?? []).flatMap((asset, index) => {
+    if (selectedIndices && !selectedIndices.has(index)) return []
     const live = preferLive && !!asset.livePhotoUrl
     const url = live ? asset.livePhotoUrl : asset.url
     return url ? [{ index, url, live, watermarkFree: !!asset.watermarkFree }] : []
