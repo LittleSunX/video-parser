@@ -26,6 +26,7 @@ pnpm-debug.log*
 
 # Editors / OS
 .idea/
+.openidea/
 .vscode/
 .DS_Store
 Thumbs.db
