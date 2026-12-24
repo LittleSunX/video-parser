@@ -5,6 +5,9 @@ import {
 } from '../frontend/src/utils/prepared-download'
 import {
   createDownloadBufferBudget,
+  effectiveVideoBufferBytes,
+  LOW_MEMORY_VIDEO_BUFFER_BYTES,
+  MOBILE_VIDEO_BUFFER_BYTES,
   PAGE_BUFFER_BUDGET_BYTES,
   SINGLE_BUFFER_BYTES,
   VIDEO_BUFFER_BYTES,
@@ -99,10 +102,52 @@ test('buffer tasks are mutually exclusive and a new task releases retained files
 })
 
 test('video buffering grows while small-file and ZIP limits stay unchanged', () => {
-  expect(VIDEO_BUFFER_BYTES).toBe(128 * 1024 * 1024)
-  expect(PAGE_BUFFER_BUDGET_BYTES).toBe(256 * 1024 * 1024)
+  expect(VIDEO_BUFFER_BYTES).toBe(256 * 1024 * 1024)
+  expect(MOBILE_VIDEO_BUFFER_BYTES).toBe(128 * 1024 * 1024)
+  expect(LOW_MEMORY_VIDEO_BUFFER_BYTES).toBe(64 * 1024 * 1024)
+  expect(PAGE_BUFFER_BUDGET_BYTES).toBe(512 * 1024 * 1024)
   expect(SINGLE_BUFFER_BYTES).toBe(64 * 1024 * 1024)
   expect(ZIP_PART_SOURCE_BYTES).toBe(32 * 1024 * 1024)
+})
+
+test('effective video buffer cap steps down on mobile and low-memory devices', () => {
+  vi.stubGlobal('navigator', {
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0',
+    deviceMemory: 8,
+  })
+  expect(effectiveVideoBufferBytes()).toBe(VIDEO_BUFFER_BYTES)
+
+  vi.stubGlobal('navigator', {
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0',
+    deviceMemory: 4,
+  })
+  expect(effectiveVideoBufferBytes()).toBe(LOW_MEMORY_VIDEO_BUFFER_BYTES)
+
+  vi.stubGlobal('navigator', {
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+  })
+  expect(effectiveVideoBufferBytes()).toBe(MOBILE_VIDEO_BUFFER_BYTES)
+
+  vi.stubGlobal('navigator', {
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+    maxTouchPoints: 5,
+  })
+  expect(effectiveVideoBufferBytes()).toBe(MOBILE_VIDEO_BUFFER_BYTES)
+
+  vi.stubGlobal('navigator', {
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 7) Mobile',
+    userAgentData: { mobile: true },
+    deviceMemory: 8,
+  })
+  expect(effectiveVideoBufferBytes()).toBe(MOBILE_VIDEO_BUFFER_BYTES)
+
+  vi.stubGlobal('navigator', {
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 7) Mobile',
+    userAgentData: { mobile: true },
+    deviceMemory: 4,
+  })
+  expect(effectiveVideoBufferBytes()).toBe(LOW_MEMORY_VIDEO_BUFFER_BYTES)
 })
 
 test('retained buffers cannot exceed the page total, and native tasks cannot clear an active buffer', () => {
