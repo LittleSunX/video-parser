@@ -213,7 +213,7 @@ test('an oversized mirror takes over when the primary direct URL is denied', asy
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Content-Type': 'video/mp4',
-          'Content-Length': String(129 * 1024 * 1024),
+          'Content-Length': String(257 * 1024 * 1024),
         },
       }),
   })
@@ -227,7 +227,7 @@ test('an oversized mirror takes over when the primary direct URL is denied', asy
 test('known large files and the manual fallback use the selected mirror', async ({ page }) => {
   const mirror = media('same-quality.mp4')
   const calls = await setup(page, {
-    result: { ...video(), videoSize: 129 * 1024 * 1024, videoUrlAlternatives: [mirror] },
+    result: { ...video(), videoSize: 257 * 1024 * 1024, videoUrlAlternatives: [mirror] },
   })
   await parse(page)
   await page.getByText('备用下载与直链', { exact: true }).click()

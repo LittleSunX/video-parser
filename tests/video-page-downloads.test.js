@@ -716,7 +716,7 @@ test('large files bypass blob buffering and use the native download path', async
     new Response('large file', {
       headers: {
         'Content-Type': 'video/mp4',
-        'Content-Length': String(129 * 1024 * 1024),
+        'Content-Length': String(VIDEO_BUFFER_BYTES + 1),
       },
     })
   const { app, downloads } = createApp()
@@ -1306,7 +1306,7 @@ test.each([false, true])(
   },
 )
 
-test.each([VIDEO_BUFFER_BYTES + 1, 200 * 1024 * 1024])(
+test.each([VIDEO_BUFFER_BYTES + 1, 300 * 1024 * 1024])(
   'known large video (%s bytes) skips buffered GET and hands off once',
   async (videoSize) => {
     const fetch = vi.fn()
@@ -1327,6 +1327,7 @@ test.each([
   64 * 1024 * 1024,
   65 * 1024 * 1024,
   100 * 1024 * 1024,
+  200 * 1024 * 1024,
   VIDEO_BUFFER_BYTES,
   1,
 ])('video with size %s still uses a single direct GET', async (videoSize) => {

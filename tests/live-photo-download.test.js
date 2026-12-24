@@ -236,10 +236,10 @@ test('image feedback and save-again keep the identity of the file actually downl
   expect(app.imageDownloadName.value).toBe('第 1 张图片')
 })
 
-test.each([65 * 1024 * 1024, 100 * 1024 * 1024, VIDEO_BUFFER_BYTES])(
+test.each([65 * 1024 * 1024, 100 * 1024 * 1024, 200 * 1024 * 1024, VIDEO_BUFFER_BYTES])(
   'a live MP4 advertised as %s bytes stays on the direct buffered path',
   async (size) => {
-    // Exercise the header limit without allocating a 128 MiB fixture in every CI worker.
+    // Exercise the header limit without allocating a 256 MiB fixture in every CI worker.
     const fetch = vi.fn(
       async () =>
         new Response('live fixture', {
